@@ -28,6 +28,7 @@ import {
   BearerConnectionProfile,
   BearerConnectionRegistration,
   type ConnectionCatalogEntry,
+  type ConnectionGateway,
   type ConnectionCredential,
   DpopConnectionCredential,
   SshConnectionProfile,
@@ -51,6 +52,8 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /** The pairing address is a gateway route; its token must already be authorized. */
+  readonly gateway?: ConnectionGateway;
 }
 
 export interface SshConnectionInput {
@@ -150,6 +153,7 @@ export const preparePairingRegistration = Effect.fn(
       label: descriptor.label,
       httpBaseUrl: target.httpBaseUrl,
       wsBaseUrl: target.wsBaseUrl,
+      ...(input.gateway ? { gateway: input.gateway } : {}),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -165,8 +169,11 @@ export const preparePairingRegistration = Effect.fn(
   // A key-bound session renews itself, but only on a host that can renew it. The proof is made
   // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
   const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
+  // A gateway rewrites the Host the server sees, so a DPoP proof's URL would never match there.
   const dpopProof =
-    descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
+    input.gateway === undefined &&
+    descriptor.capabilities.accessTokenRenewal === true &&
+    Option.isSome(signer)
       ? yield* signer.value
           .createProof({
             method: "POST",
@@ -326,6 +333,7 @@ export const prepareBearerConnectionUpdate = Effect.fn(
       label,
       httpBaseUrl,
       wsBaseUrl: deriveWsBaseUrl(httpBaseUrl),
+      ...(entry.profile.value.gateway ? { gateway: entry.profile.value.gateway } : {}),
     }),
     credential: credential.value,
   });

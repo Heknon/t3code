@@ -13,9 +13,13 @@ import { isGuestPage } from "../guestPage";
 
 import * as Runtime from "../lib/runtime";
 import * as BackgroundActivityReporter from "../lib/backgroundActivityReporter";
+import * as HangarPlatform from "../hangar/platform";
 import * as ConnectionPlatform from "./platform";
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
+const layerProvidedHangar = HangarPlatform.layer.pipe(
+  Layer.provide(Layer.mergeAll(Runtime.layer, layerProvidedConnectionPlatform)),
+);
 
 const layerSnapshotLoader = Layer.mergeAll(
   BoundedThreadSnapshotLoader.layer,
@@ -29,6 +33,7 @@ type ConnectionLayerSource =
   | typeof layerSnapshotLoader
   | typeof Runtime.layer
   | typeof ConnectionPlatform.layer
+  | typeof HangarPlatform.layer
   | typeof BackgroundActivityReporter.layerObserver
   | typeof BackgroundActivityReporter.layer;
 
@@ -44,6 +49,7 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
     Layer.mergeAll(
       Runtime.layer,
       layerProvidedConnectionPlatform,
+      layerProvidedHangar,
       BackgroundActivityReporter.layerObserver,
     ),
   ),

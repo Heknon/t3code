@@ -86,6 +86,7 @@ import {
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
+  CloudIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -101,7 +102,8 @@ import {
   type ReactNode,
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { cloudThreadDialogOpenAtom, hangar } from "~/hangar/state";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
@@ -563,6 +565,8 @@ function OpenCommandPaletteDialog(props: {
       ),
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const hangarServers = useAtomValue(hangar.serversValueAtom);
+  const openCloudThreadDialog = useAtomSet(cloudThreadDialogOpenAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const portForwardItem = useCommandPalettePortForwardItem({
@@ -1415,6 +1419,17 @@ function OpenCommandPaletteDialog(props: {
       icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
       groups: [{ value: NEW_THREAD_IN_GROUP, label: gt("Projects"), items: projectThreadItems }],
+    });
+  }
+
+  if (hangarServers.length > 0) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-cloud-thread",
+      searchTerms: ["new thread", "cloud", "hangar", "remote", "environment"],
+      title: gt("New thread in a cloud environment"),
+      icon: <CloudIcon className={ITEM_ICON_CLASS} />,
+      run: async () => openCloudThreadDialog(true),
     });
   }
 

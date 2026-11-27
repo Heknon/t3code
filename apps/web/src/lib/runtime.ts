@@ -1,9 +1,11 @@
 import * as ManagedRuntime from "effect/ManagedRuntime";
-import type * as Effect from "effect/Effect";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Socket from "effect/socket/Socket";
 
+import { Hangar } from "@t3tools/client-runtime/hangar";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
+import * as HttpClient from "effect/http/HttpClient";
 import * as RelayTracing from "@t3tools/shared/relayTracing";
 import * as PrimaryEnvironmentHttpClient from "../environments/primary/httpClient";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
@@ -15,13 +17,27 @@ import {
   resolveCloudPublicConfig,
   resolveRelayTracingConfig,
 } from "../cloud/publicConfig";
+import { gatewayTokens } from "../hangar/gatewayTokens";
 import * as ClientTracer from "../observability/clientTracer";
 
 function configuredRelayUrl(): string {
   return resolveCloudPublicConfig().relayUrl ?? "http://relay.invalid";
 }
 
-const layerHttpClient = layerRemoteHttpClient((input, init) => globalThis.fetch(input, init));
+// Requests to a Hangar gateway carry its token; see `@t3tools/hangar/gateway`.
+const platformFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
+const layerHttpClient = Layer.effect(
+  HttpClient.HttpClient,
+  Effect.map(HttpClient.HttpClient, Hangar.withGatewayTokens(gatewayTokens, platformFetch)),
+).pipe(Layer.provideMerge(layerRemoteHttpClient(platformFetch)));
+const layerWebSocketConstructor = Layer.succeed(Socket.WebSocketConstructor, (url, options) => {
+  if (options !== undefined && typeof options !== "string" && !Array.isArray(options)) {
+    throw new TypeError(
+      "WebSocket client options are not supported by the global WebSocket constructor",
+    );
+  }
+  return new globalThis.WebSocket(gatewayTokens.decorate(url), options);
+});
 const layerRelayTracing = RelayTracing.layer(
   resolveRelayTracingConfig(),
   {
@@ -37,7 +53,7 @@ const layerRelayTracing = RelayTracing.layer(
 type RuntimeLayerSource =
   | typeof layerHttpClient
   | typeof Dpop.layer
-  | typeof Socket.layerWebSocketConstructorGlobal
+  | typeof layerWebSocketConstructor
   | typeof layerRelayTracing
   | typeof ClientTracer.layer
   | ReturnType<typeof ManagedRelayLayer.layer>;
@@ -66,7 +82,7 @@ export function __setPrimaryHttpRunnerForTests(runner?: PrimaryHttpEffectRunner)
 const layerRuntime = Layer.mergeAll(
   layerHttpClient,
   Dpop.layer,
-  Socket.layerWebSocketConstructorGlobal,
+  layerWebSocketConstructor,
   ClientTracer.layer,
   layerRelayTracing,
   ManagedRelayLayer.layer(configuredRelayUrl()).pipe(

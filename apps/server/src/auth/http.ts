@@ -22,6 +22,7 @@ import {
   mcpClientScopes,
 } from "@t3tools/contracts";
 import type { AuthEnvironmentScope, DpopFailureReason } from "@t3tools/contracts";
+import { HANGAR_ASSERTION_HEADER } from "@t3tools/hangar/assertion";
 import { parseOAuthScope } from "@t3tools/shared/oauthScope";
 import { causeErrorTag } from "@t3tools/shared/observability";
 import * as Clock from "effect/Clock";
@@ -36,6 +37,7 @@ import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
+import * as HangarSignIn from "./HangarSignIn.ts";
 import * as SessionStore from "./SessionStore.ts";
 import { traceAuthenticatedRelayRequest, traceRelayRequest } from "../cloud/traceRelayRequest.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
@@ -289,6 +291,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const sessions = yield* SessionStore.SessionStore;
+    const hangar = yield* HangarSignIn.HangarSignIn;
 
     return handlers
       .handle(
@@ -524,6 +527,28 @@ export const layer = HttpApiBuilder.group(
             ManagedPolicyRefusedError: (error) =>
               Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
           }),
+        ),
+      )
+      .handle(
+        "hangarSignIn",
+        Effect.fn("environment.auth.hangarSignIn")(
+          function* (args) {
+            yield* annotateEnvironmentRequest(args.endpoint.name);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            yield* appendCredentialResponseHeaders;
+            return yield* hangar.signIn(request.headers[HANGAR_ASSERTION_HEADER]);
+          },
+          Effect.catchTags({
+            HangarSignInNotConfiguredError: () => failEnvironmentNotFound("hangar_not_configured"),
+            HangarSignInRejectedError: () => failEnvironmentAuthInvalid("invalid_credential"),
+            HangarSignInKeysError: (error) =>
+              failEnvironmentInternal("hangar_keys_unavailable", error),
+            ManagedPolicyRefusedError: (error) =>
+              Effect.fail(new EnvironmentHttpForbiddenError({ message: error.message })),
+          }),
+          Effect.catchIf(EnvironmentAuth.isServerAuthInternalError, (error) =>
+            failEnvironmentInternal("pairing_credential_issuance_failed", error),
+          ),
         ),
       )
       .handle(

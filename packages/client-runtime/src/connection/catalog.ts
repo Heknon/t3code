@@ -16,6 +16,18 @@ const ConnectionProfileBase = {
   label: Schema.String,
 };
 
+/**
+ * A route through a control plane's gateway (Hangar), which admits only requests that carry a
+ * short-lived token the client renews. See `connection/gateway.ts`.
+ */
+export const ConnectionGateway = Schema.Struct({
+  kind: Schema.Literal("hangar"),
+  /** The saved Hangar server that mints the gateway's tokens. */
+  serverId: Schema.String,
+  envId: Schema.String,
+});
+export type ConnectionGateway = typeof ConnectionGateway.Type;
+
 export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnectionProfile>()(
   "BearerConnectionProfile",
   {
@@ -29,6 +41,7 @@ export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnection
      * interface. A bare 100.64.0.0/10 address could belong to any VPN.
      */
     network: Schema.optionalKey(Schema.Literal("tailscale")),
+    gateway: Schema.optionalKey(ConnectionGateway),
   },
 ) {}
 
