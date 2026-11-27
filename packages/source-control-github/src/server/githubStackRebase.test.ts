@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 
@@ -89,6 +90,30 @@ it.layer(layer)("cascadeRebaseStack", (it) => {
       expect(yield* repo.git("log", "--format=%s", `${bottom}..${top}`)).toBe(
         "B: document the answer",
       );
+    }),
+  );
+
+  it.effect("keeps git config the environment already set, such as a credential helper", () =>
+    Effect.gen(function* () {
+      const repo = yield* setup;
+      // The remote is reachable only through an inherited GIT_CONFIG_* entry; replacing them breaks the fetch.
+      const completed = yield* cascadeRebaseStack({
+        host: "github.com",
+        repository: "acme/web",
+        base: "main",
+        layers: repo.layers,
+        remote: "inherited-remote:",
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: `url.${repo.remote}.insteadOf`,
+          GIT_CONFIG_VALUE_0: "inherited-remote:",
+        }),
+      );
+      assert.strictEqual(completed, 2);
+      const bottom = yield* repo.head("feat/answer-42");
+      expect(yield* repo.git("rev-parse", `${bottom}~1`)).toBe(yield* repo.head("main"));
     }),
   );
 
