@@ -45,6 +45,46 @@ export const HangarRuntimeRequest = Schema.Struct({
   version: Schema.optionalKey(Schema.String),
 });
 
+/**
+ * Why an environment is down. `code` is provider-neutral (`out_of_memory`, `evicted`, ...) and
+ * decodes as any string so newer codes still read; `message` is shown as is; `detail` is the
+ * provider's raw reason.
+ */
+export const HangarProblem = Schema.Struct({
+  code: Schema.String,
+  message: Schema.String,
+  retryable: Schema.optionalKey(Schema.Boolean),
+  phase: Schema.optionalKey(Schema.String),
+  since: Schema.optionalKey(Schema.String),
+  detail: Schema.optionalKey(Schema.String),
+});
+export type HangarProblem = typeof HangarProblem.Type;
+
+/** Present while Hangar itself brings a crashed environment back; clients only watch. */
+export const HangarRecovery = Schema.Struct({
+  attempt: Schema.Number,
+  maxAttempts: Schema.Number,
+  startedAt: Schema.String,
+  nextAttemptAt: Schema.optionalKey(Schema.String),
+  lastProblem: Schema.optionalKey(HangarProblem),
+});
+export type HangarRecovery = typeof HangarRecovery.Type;
+
+/** The part of the provider's diagnostics T3 Code summarizes behind "Details". */
+export const HangarDiagnostics = Schema.Struct({
+  pod: Schema.optionalKey(
+    Schema.Struct({
+      phase: Schema.String,
+      reason: Schema.optionalKey(Schema.String),
+      message: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  events: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ reason: Schema.String, message: Schema.String })),
+  ),
+});
+export type HangarDiagnostics = typeof HangarDiagnostics.Type;
+
 export const HangarEnvironment = Schema.Struct({
   envId: Schema.String,
   owner: Schema.String,
@@ -52,12 +92,28 @@ export const HangarEnvironment = Schema.Struct({
   phase: Schema.optionalKey(Schema.String),
   /** Set by the provider; for a failed environment, the last bootstrap error. */
   message: Schema.optionalKey(Schema.String),
+  problem: Schema.optionalKey(HangarProblem),
+  recovery: Schema.optionalKey(HangarRecovery),
+  diagnostics: Schema.optionalKey(HangarDiagnostics),
   createdAt: Schema.String,
   lastActiveAt: Schema.String,
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   runtimes: Schema.optionalKey(Schema.Array(HangarRuntimeRequest)),
   provider: Schema.String,
   template: Schema.optionalKey(Schema.String),
+  /** The resolved spec; T3 Code reads only its lifecycle. Durations look like `30m`, `2h`, `7d`. */
+  spec: Schema.optionalKey(
+    Schema.Struct({
+      lifecycle: Schema.optionalKey(
+        Schema.Struct({
+          /** Stops the environment after this long without activity. */
+          idleTimeout: Schema.optionalKey(Schema.String),
+          /** Deletes the environment and its disk after this long without activity. */
+          ttl: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    }),
+  ),
 });
 export type HangarEnvironment = typeof HangarEnvironment.Type;
 

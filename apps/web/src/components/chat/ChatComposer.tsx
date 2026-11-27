@@ -430,6 +430,8 @@ export interface ChatComposerProps {
     readonly label: string;
     readonly connection: EnvironmentConnectionPresentation;
   } | null;
+  /** The unavailable environment is coming back, so Send queues the message until it is. */
+  environmentQueuesSends?: boolean;
 
   activePendingApproval: PendingApproval | null;
   pendingApprovals: PendingApproval[];
@@ -568,6 +570,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isPreparingWorktree,
     canSteer,
     environmentUnavailable,
+    environmentQueuesSends = false,
     activePendingApproval: incomingPendingApproval,
     pendingApprovals,
     onHeldRequestIdsChange,
@@ -1364,7 +1367,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isSendDisabled ||
     noProviderAvailable ||
     projectSelectionRequired ||
-    environmentUnavailable !== null ||
+    (environmentUnavailable !== null && !environmentQueuesSends) ||
     (!hasMessageToSend && !showResumeAction);
   const collapsedComposerPrimaryActionLabel = composerSendHeld
     ? gt("Sending when ready")
@@ -2055,8 +2058,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const primaryActionSendDisabledReason =
     (activePendingProgress ? attachmentBlockReason : sendDisabledReason) ??
     (speechInput.preparing ? gt("Preparing voice input") : null);
+  // A provider turn sent while the environment wakes waits for it; an answer cannot.
   const primaryActionEnvironmentUnavailable =
-    environmentUnavailable !== null ||
+    (environmentUnavailable !== null &&
+      (Boolean(activePendingProgress) || !environmentQueuesSends)) ||
     (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,

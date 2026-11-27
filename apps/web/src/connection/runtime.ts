@@ -1,4 +1,5 @@
 import { Connection } from "@t3tools/client-runtime/connection";
+import { Hangar } from "@t3tools/client-runtime/hangar";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import {
   BoundedThreadSnapshotLoader,
@@ -55,9 +56,10 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   ),
 );
 
-const layerConnection = BackgroundActivityReporter.layer.pipe(
-  Layer.provideMerge(layerProvidedClientConnection),
-);
+const layerConnection = Layer.merge(
+  BackgroundActivityReporter.layer,
+  Hangar.layerReconnectWhenSettled,
+).pipe(Layer.provideMerge(layerProvidedClientConnection));
 
 /**
  * A guest has no session here. Building the connection would open the page origin's environment

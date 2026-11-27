@@ -6,6 +6,10 @@ import {
   isHangarTransitionalState,
   type HangarCreateEnvironmentRequest,
   type HangarEnvironment,
+  type HangarDiagnostics,
+  type HangarEnvironmentState,
+  type HangarProblem,
+  type HangarRecovery,
   type HangarTemplate,
 } from "@t3tools/hangar/protocol";
 import * as Clock from "effect/Clock";
@@ -15,13 +19,15 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
-import { translatableDetail } from "../errors/translatable.ts";
+import { type MarkedText, translatableDetail } from "../errors/translatable.ts";
 import { BearerConnectionCredential, type ConnectionGateway } from "../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
 import { mapRemoteEnvironmentError } from "../connection/errors.ts";
@@ -32,6 +38,7 @@ import {
   type ConnectionAttemptError,
 } from "../connection/model.ts";
 import * as ConnectionOnboarding from "../connection/onboarding.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
 import { environmentEndpointUrl } from "../environment/endpoint.ts";
 import { executeEnvironmentHttpRequest, makeEnvironmentHttpApiGroupClient } from "../rpc/http.ts";
 
@@ -102,6 +109,130 @@ export type HangarError =
   | HangarNoT3EndpointError
   | HangarEnvironmentFailedError;
 
+/**
+ * Why a Hangar environment's connection is not up. Only `stopped` (idle or on purpose) wakes on
+ * intent; `recovering` is Hangar's own restart loop, which T3 Code only watches, and `failed`
+ * (Hangar gave up, or a start failed) starts again only when the person asks.
+ */
+export type HangarEnvironmentStatus =
+  | { readonly _tag: "stopped" }
+  | {
+      readonly _tag: "waking";
+      readonly state: HangarEnvironmentState;
+      readonly phase?: string;
+    }
+  | {
+      readonly _tag: "recovering";
+      readonly recovery: HangarRecovery;
+      readonly problem?: HangarProblem;
+      readonly diagnostics?: HangarDiagnostics;
+    }
+  | {
+      readonly _tag: "failed";
+      readonly detail: string;
+      readonly i18nMessage?: MarkedText;
+      readonly problem?: HangarProblem;
+      readonly diagnostics?: HangarDiagnostics;
+    }
+  | { readonly _tag: "deleted"; readonly ttl?: string };
+
+/** What an environment's Hangar state means for a connection to it; undefined while it can serve one. */
+export function hangarEnvironmentStatus(
+  environment: HangarEnvironment | undefined,
+): HangarEnvironmentStatus | undefined {
+  if (environment === undefined || environment.state === "deleted") {
+    const ttl = environment?.spec?.lifecycle?.ttl;
+    return { _tag: "deleted", ...(ttl ? { ttl } : {}) };
+  }
+  const diagnostics = environment.diagnostics ? { diagnostics: environment.diagnostics } : {};
+  if (environment.recovery !== undefined) {
+    const problem = environment.problem ?? environment.recovery.lastProblem;
+    return {
+      _tag: "recovering",
+      recovery: environment.recovery,
+      ...(problem ? { problem } : {}),
+      ...diagnostics,
+    };
+  }
+  const failed = (fallback: string): HangarEnvironmentStatus => {
+    const problem = environment.problem;
+    // Hangar writes its messages for people; they stay in Hangar's language.
+    const text = problem?.message ?? environment.message;
+    return {
+      _tag: "failed",
+      ...(text ? { detail: text } : translatableDetail(fallback)),
+      ...(problem ? { problem } : {}),
+      ...diagnostics,
+    };
+  };
+  switch (environment.state) {
+    case "stopped":
+    case "stopping":
+      // Stopped with a problem and no recovery: it crashed and Hangar gave up.
+      return environment.problem === undefined
+        ? { _tag: "stopped" }
+        : failed(msg("This Hangar environment went down."));
+    case "failed":
+      return failed(msg("This Hangar environment failed."));
+    case "ready":
+      // A runtime is crash-looping; retrying would hide that.
+      return environment.phase === "degraded" || environment.problem !== undefined
+        ? failed(msg("A runtime in this Hangar environment keeps crashing."))
+        : undefined;
+    case "pending":
+    case "provisioning":
+    case "bootstrapping":
+      return {
+        _tag: "waking",
+        state: environment.state,
+        ...(environment.phase ? { phase: environment.phase } : {}),
+      };
+  }
+}
+
+/** The sentence a connection shows for a status, in English plus marked text. */
+export function hangarStatusText(status: HangarEnvironmentStatus): {
+  readonly detail: string;
+  readonly i18nMessage?: MarkedText;
+} {
+  switch (status._tag) {
+    case "stopped":
+      return translatableDetail(msg("This environment is stopped."));
+    case "waking":
+      return translatableDetail(
+        msg("Waking the environment… ({phase})", { phase: status.phase ?? status.state }),
+      );
+    case "recovering":
+      return status.problem
+        ? translatableDetail(
+            msg(
+              "Cloud environment went down: {problem} Restarting… (attempt {attempt} of {maxAttempts})",
+              {
+                problem: status.problem.message,
+                attempt: status.recovery.attempt,
+                maxAttempts: status.recovery.maxAttempts,
+              },
+            ),
+          )
+        : translatableDetail(
+            msg("Cloud environment went down. Restarting… (attempt {attempt} of {maxAttempts})", {
+              attempt: status.recovery.attempt,
+              maxAttempts: status.recovery.maxAttempts,
+            }),
+          );
+    case "failed":
+      return {
+        detail: status.detail,
+        ...(status.i18nMessage ? { i18nMessage: status.i18nMessage } : {}),
+      };
+    case "deleted":
+      return translatableDetail(hangarDeletedText(status.ttl));
+  }
+}
+
+export const hangarEnvironmentKey = (serverId: string, envId: string) =>
+  `${serverId}\u0000${envId}`;
+
 export interface AddHangarServerInput {
   readonly url: string;
   readonly token: string;
@@ -152,6 +283,32 @@ export class Hangar extends Context.Service<
      * the gateway's HTTP base URL.
      */
     readonly authorizeGateway: (gateway: ConnectionGateway) => Effect.Effect<string, HangarError>;
+    /**
+     * The connection attempt's gateway step: a fresh token when the environment runs, otherwise
+     * a failure that says what state it is in. It never starts anything.
+     */
+    readonly authorizeConnection: (
+      gateway: ConnectionGateway,
+    ) => Effect.Effect<void, ConnectionAttemptError>;
+    /** Keyed by `hangarEnvironmentKey`; absent while nothing stands in the connection's way. */
+    readonly statuses: SubscriptionRef.SubscriptionRef<
+      ReadonlyMap<string, HangarEnvironmentStatus>
+    >;
+    /**
+     * Brings the environment up for the person: starts it when it is stopped (or, when
+     * `explicit`, after Hangar gave up on it), only follows it while it is starting or Hangar is
+     * recovering it, and gets a token for its new upstream (Docker assigns a new port on
+     * restart). Fails with the reason when it does not come up.
+     */
+    readonly wake: (
+      gateway: ConnectionGateway,
+      options?: { readonly explicit?: boolean },
+    ) => Effect.Effect<void, HangarError>;
+    /**
+     * Each environment that settled after T3 Code followed it, ready or not. The connection's one
+     * reconnect follows from it (`layerReconnectWhenSettled`), so its error matches Hangar again.
+     */
+    readonly settled: Stream.Stream<ConnectionGateway>;
   }
 >()("@t3tools/client-runtime/hangar/service/Hangar") {}
 
@@ -176,6 +333,19 @@ const make = Effect.gen(function* () {
   const http = yield* HttpClient.HttpClient;
   const servers = yield* SubscriptionRef.make(yield* store.load);
   const renewals = yield* FiberMap.make<string>();
+  const statuses = yield* SubscriptionRef.make<ReadonlyMap<string, HangarEnvironmentStatus>>(
+    new Map(),
+  );
+  const waking = yield* Ref.make<ReadonlySet<string>>(new Set());
+
+  const setStatus = (key: string, status: HangarEnvironmentStatus | undefined) =>
+    SubscriptionRef.update(statuses, (current) => {
+      if (status === undefined && !current.has(key)) return current;
+      const next = new Map(current);
+      if (status === undefined) next.delete(key);
+      else next.set(key, status);
+      return next;
+    });
 
   const withHttp = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
     Effect.provideService(effect, HttpClient.HttpClient, http);
@@ -289,7 +459,160 @@ const make = Effect.gen(function* () {
     if (!running || endpoint.expiresAtEpochMs < now) {
       yield* FiberMap.run(renewals, key, renewLoop(gateway, endpoint.expiresAtEpochMs));
     }
+    // The registry renews from inside `fetch` when the gateway rejects a token, such as after the
+    // device slept past its expiry; the Promise is that adapter's boundary.
+    const run = Effect.runPromiseWith(yield* Effect.context<never>());
+    tokens.setRenewer(endpoint.url, () =>
+      run(
+        connectEndpoint(gateway).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        ),
+      ),
+    );
     return gatewayHttpBaseUrl(endpoint.url);
+  });
+
+  const settledHub = yield* PubSub.unbounded<ConnectionGateway>();
+  const watchers = yield* FiberMap.make<string>();
+
+  const lookUp = (gateway: ConnectionGateway) =>
+    access(gateway.serverId).pipe(
+      Effect.flatMap((serverAccess) =>
+        withHttp(HangarApi.getEnvironment(serverAccess, gateway.envId)),
+      ),
+      Effect.map((environment): HangarEnvironment | undefined => environment),
+      Effect.catchIf(
+        (error) => HangarApi.isHangarRequestError(error) && error.status === 404,
+        () => Effect.undefined,
+      ),
+    );
+
+  const report = (key: string, environment: HangarEnvironment | undefined) =>
+    setStatus(key, hangarEnvironmentStatus(environment));
+
+  /** Follows the environment while it is starting or recovering and reports each change. */
+  const follow = Effect.fn("Hangar.follow")(function* (gateway: ConnectionGateway) {
+    const key = hangarEnvironmentKey(gateway.serverId, gateway.envId);
+    const serverAccess = yield* access(gateway.serverId);
+    const settled = yield* HangarApi.environmentEvents(serverAccess, gateway.envId).pipe(
+      Stream.provideService(HttpClient.HttpClient, http),
+      Stream.tap((environment) => report(key, environment)),
+      Stream.filter(
+        (environment) =>
+          environment.recovery === undefined && !isHangarTransitionalState(environment.state),
+      ),
+      Stream.runHead,
+    );
+    const environment = Option.getOrUndefined(settled);
+    if (environment === undefined) yield* report(key, undefined);
+    return environment;
+  });
+
+  // Watches an environment someone else is starting, or Hangar is recovering, until it settles.
+  // A broken event stream settles too after a pause, so the next attempt asks Hangar afresh.
+  const watch = (gateway: ConnectionGateway) =>
+    FiberMap.run(
+      watchers,
+      hangarEnvironmentKey(gateway.serverId, gateway.envId),
+      follow(gateway).pipe(
+        Effect.catch(() => Effect.sleep(Duration.seconds(5))),
+        Effect.andThen(PubSub.publish(settledHub, gateway)),
+      ),
+      { onlyIfMissing: true },
+    );
+
+  const authorizeConnection = Effect.fn("Hangar.authorizeConnection")(function* (
+    gateway: ConnectionGateway,
+  ) {
+    const key = hangarEnvironmentKey(gateway.serverId, gateway.envId);
+    const blockedBy = (status: HangarEnvironmentStatus) =>
+      new ConnectionBlockedError({ reason: "configuration", ...hangarStatusText(status) });
+    const current = (yield* SubscriptionRef.get(statuses)).get(key);
+    if ((yield* Ref.get(waking)).has(key) && current !== undefined) {
+      return yield* blockedBy(current);
+    }
+    // Asks Hangar why the environment cannot serve; succeeds when it can after all.
+    const explain = Effect.fn("Hangar.explainUnavailable")(function* () {
+      const environment = yield* lookUp(gateway).pipe(Effect.mapError(toConnectionError));
+      const status = hangarEnvironmentStatus(environment);
+      yield* setStatus(key, status);
+      if (status === undefined) return;
+      // Hangar moves these on its own; the watch reconnects when it settles.
+      if (status._tag === "waking" || status._tag === "recovering") yield* watch(gateway);
+      return yield* blockedBy(status);
+    });
+    const httpBaseUrl = yield* authorizeGateway(gateway).pipe(
+      Effect.catch((error) =>
+        // `:connect` answers a conflict while the environment is not ready, and not found once
+        // it is deleted.
+        error._tag === "HangarRequestError" && (error.status === 409 || error.status === 404)
+          ? explain().pipe(Effect.andThen(Effect.fail(toConnectionError(error))))
+          : Effect.fail(toConnectionError(error)),
+      ),
+    );
+    if (tokens.takeUpstreamUnavailable(httpBaseUrl)) yield* explain();
+    yield* setStatus(key, undefined);
+  });
+
+  const wake = Effect.fn("Hangar.wake")(function* (
+    gateway: ConnectionGateway,
+    options?: { readonly explicit?: boolean },
+  ) {
+    const key = hangarEnvironmentKey(gateway.serverId, gateway.envId);
+    yield* Ref.update(waking, (current) => new Set(current).add(key));
+    yield* Effect.gen(function* () {
+      const serverAccess = yield* access(gateway.serverId);
+      let environment = yield* lookUp(gateway);
+      const status = hangarEnvironmentStatus(environment);
+      if (status?._tag === "deleted") {
+        yield* setStatus(key, status);
+        return yield* new HangarEnvironmentFailedError({ envId: gateway.envId, state: "deleted" });
+      }
+      // Never start what Hangar is recovering or someone is already starting.
+      const starts =
+        status?._tag === "stopped" || (status?._tag === "failed" && options?.explicit === true);
+      if (starts) {
+        yield* setStatus(key, { _tag: "waking", state: "pending" });
+        environment = yield* withHttp(HangarApi.startEnvironment(serverAccess, gateway.envId));
+        yield* report(key, environment);
+      }
+      if (
+        environment !== undefined &&
+        (environment.recovery !== undefined || isHangarTransitionalState(environment.state))
+      ) {
+        yield* FiberMap.remove(watchers, key);
+        environment = yield* follow(gateway);
+      }
+      const settled = hangarEnvironmentStatus(environment);
+      if (settled !== undefined) {
+        return yield* new HangarEnvironmentFailedError({
+          envId: gateway.envId,
+          state: environment?.state ?? "deleted",
+          ...(settled._tag === "failed" ? { providerMessage: settled.detail } : {}),
+        });
+      }
+      // A restarted environment has a new upstream, so tokens from before point nowhere.
+      yield* authorizeGateway(gateway);
+      yield* setStatus(key, undefined);
+    }).pipe(
+      Effect.tapError((error) => {
+        if (error._tag === "HangarEnvironmentFailedError") return Effect.void;
+        const failure = toConnectionError(error);
+        return setStatus(key, {
+          _tag: "failed",
+          detail: failure.detail,
+          ...(failure.i18nMessage ? { i18nMessage: failure.i18nMessage } : {}),
+        });
+      }),
+      Effect.ensuring(
+        Ref.update(waking, (current) => {
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        }).pipe(Effect.andThen(PubSub.publish(settledHub, gateway))),
+      ),
+    );
   });
 
   const createEnvironment = withAccess((serverAccess, input: CreateHangarEnvironmentInput) =>
@@ -325,6 +648,10 @@ const make = Effect.gen(function* () {
         ),
       ),
     authorizeGateway,
+    authorizeConnection,
+    statuses,
+    wake,
+    settled: Stream.fromPubSub(settledHub),
   });
 });
 
@@ -364,16 +691,65 @@ const toConnectionError = (error: HangarError): ConnectionAttemptError => {
   });
 };
 
+const TTL = /^(\d+)([smhd])$/;
+
+/** Whole days in a Hangar duration (`7d`, `48h`), or undefined for anything shorter or uneven. */
+const hangarDurationDays = (duration: string | undefined): number | undefined => {
+  const match = duration === undefined ? null : TTL.exec(duration);
+  if (match === null) return undefined;
+  const amount = Number(match[1]);
+  if (match[2] === "d") return amount;
+  return match[2] === "h" && amount > 0 && amount % 24 === 0 ? amount / 24 : undefined;
+};
+
+const hangarDeletedText = (ttl: string | undefined): string => {
+  const days = hangarDurationDays(ttl);
+  return days === undefined
+    ? msg("This cloud environment was deleted.")
+    : msg(
+        "{count, plural, one {This cloud environment was deleted after {count} day without use.} other {This cloud environment was deleted after {count} days without use.}}",
+        { count: days },
+      );
+};
+
 /** Connections through Hangar's gateway get their token from the saved Hangar server. */
 export const layerGatewayAuthorization = Layer.effect(
   ConnectionGatewayAuthorization,
   Effect.map(Hangar, (hangar) =>
-    ConnectionGatewayAuthorization.of({
-      authorize: Effect.fn("Hangar.authorizeConnectionGateway")(function* (gateway) {
-        yield* hangar.authorizeGateway(gateway).pipe(Effect.mapError(toConnectionError));
-      }),
-    }),
+    ConnectionGatewayAuthorization.of({ authorize: hangar.authorizeConnection }),
   ),
+);
+
+/**
+ * When Hangar settles an environment T3 Code followed, its connection tries once more: the
+ * supervisor stays the only retry owner, and the attempt reads Hangar's state afresh.
+ */
+export const layerReconnectWhenSettled = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const hangar = yield* Hangar;
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    yield* hangar.settled.pipe(
+      Stream.runForEach((gateway) =>
+        SubscriptionRef.get(registry.entries).pipe(
+          Effect.flatMap((entries) =>
+            Effect.forEach(
+              [...entries.values()].filter((entry) => {
+                const profile = Option.getOrUndefined(entry.profile);
+                return (
+                  profile?._tag === "BearerConnectionProfile" &&
+                  profile.gateway?.serverId === gateway.serverId &&
+                  profile.gateway.envId === gateway.envId
+                );
+              }),
+              (entry) => registry.retryNow(entry.target.environmentId),
+              { discard: true },
+            ),
+          ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+  }),
 );
 
 /** Follows the environment's events until it is ready; fails when it fails, stops or is deleted. */

@@ -27,6 +27,13 @@ sockets whose access token nears expiry renew in place on the same session so op
 not interrupted. Session listings retain unrevoked connected sessions after credential expiry so
 active connections stay manageable without extending the credential's lifetime.
 
+A Hangar gateway marks the responses it writes itself (`X-Hangar-Gateway`). Its `token-rejected`
+401 is about the gateway token, never T3 Code's credential: the transport renews that token and
+retries once, and otherwise fails the request as a transport error, so it can neither sign anyone
+out nor read as a refused pairing. Hangar's own lifecycle (start, recovery) runs in
+[`Hangar`](../../packages/client-runtime/src/hangar/service.ts); when an environment it followed
+settles, the supervisor gets one `retryNow`, which keeps it the only retry owner.
+
 ## Transport health and data freshness are separate
 
 - An open socket does not mean the environment is usable. The RPC session waits for initial server

@@ -4,6 +4,8 @@ import { m } from "~/i18n/messages";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type EnvironmentId } from "@t3tools/contracts";
 import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import type { Hangar } from "@t3tools/client-runtime/hangar";
+import { useHangarComposerBanner } from "../hangar/HangarConnectionBanner";
 import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
@@ -45,6 +47,7 @@ export type EnvironmentUnavailableState = {
 
 interface SystemComposerBannersInput {
   readonly activeEnvironment: EnvironmentPresentation | null;
+  readonly hangarStatus: Hangar.HangarEnvironmentStatus | undefined;
   readonly activeEnvironmentUnavailable: boolean;
   readonly activeEnvironmentUnavailableState: EnvironmentUnavailableState | null;
   readonly activeThreadEnvironmentId: EnvironmentId | null;
@@ -61,6 +64,7 @@ interface SystemComposerBannersInput {
 export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const {
     activeEnvironment,
+    hangarStatus,
     activeEnvironmentUnavailable,
     activeEnvironmentUnavailableState,
     activeThreadEnvironmentId,
@@ -140,6 +144,7 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     handleDisconnectActiveEnvironment,
   );
   const autoBalanceUpdateBanner = useAutoBalanceUpdateBanner(autoUpdateEnvironments);
+  const hangarBanner = useHangarComposerBanner(activeEnvironment, hangarStatus);
   const versionMismatch = resolveServerConfigVersionMismatch(serverConfig, messages);
   const versionMismatchServerName =
     hasMultipleRegisteredEnvironments && activeThreadEnvironmentId !== null
@@ -191,7 +196,10 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       environmentReconnecting &&
       !awaitingApproval &&
       (updateRunning || !reconnectWarningGraceElapsed);
+    // Hangar knows why its environment is down, which says more than "offline".
+    if (hangarBanner) items.push(hangarBanner);
     const showUnavailableBanner =
+      hangarBanner === null &&
       activeEnvironmentUnavailableState !== null &&
       unavailableConnection !== null &&
       !suppressUnavailableBanner;

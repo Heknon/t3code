@@ -1,0 +1,226 @@
+import { describe, expect, it } from "@effect/vitest";
+import { HangarGatewayTokens } from "@t3tools/hangar/gateway";
+import type { HangarEnvironment } from "@t3tools/hangar/protocol";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+
+import { BearerConnectionCredential } from "../connection/catalog.ts";
+import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
+import * as HangarService from "./service.ts";
+
+const gateway = { kind: "hangar", serverId: "s1", envId: "env-1" } as const;
+const key = HangarService.hangarEnvironmentKey("s1", "env-1");
+
+const environment = (fields: Partial<HangarEnvironment>): HangarEnvironment => ({
+  envId: "env-1",
+  owner: "user",
+  state: "ready",
+  createdAt: "2026-11-27T00:00:00.000Z",
+  lastActiveAt: "2026-11-27T00:00:00.000Z",
+  provider: "kubernetes",
+  ...fields,
+});
+
+const oom = { code: "out_of_memory", message: "Ran out of memory (limit 8 GB)." } as const;
+const recovery = { attempt: 2, maxAttempts: 4, startedAt: "2026-11-27T00:00:00.000Z" } as const;
+
+describe("hangarEnvironmentStatus", () => {
+  it.each([
+    ["healthy", environment({}), undefined],
+    ["idle-stopped", environment({ state: "stopped" }), "stopped"],
+    ["recovering", environment({ state: "bootstrapping", problem: oom, recovery }), "recovering"],
+    ["recovering while ready", environment({ phase: "degraded", recovery }), "recovering"],
+    ["gave up", environment({ state: "stopped", problem: oom }), "failed"],
+    ["not recoverable", environment({ state: "failed", problem: oom }), "failed"],
+    ["crash-looping runtime", environment({ phase: "degraded" }), "failed"],
+    ["starting", environment({ state: "provisioning" }), "waking"],
+    ["deleted", environment({ state: "deleted" }), "deleted"],
+    ["gone", undefined, "deleted"],
+  ])("maps %s", (_, input, expected) => {
+    expect(HangarService.hangarEnvironmentStatus(input)?._tag).toBe(expected);
+  });
+
+  it("says what went down and how far Hangar's restarts are", () => {
+    const status = HangarService.hangarEnvironmentStatus(
+      environment({ state: "stopped", recovery: { ...recovery, lastProblem: oom } }),
+    );
+    expect(status && HangarService.hangarStatusText(status).detail).toBe(
+      "Cloud environment went down: Ran out of memory (limit 8 GB). Restarting… (attempt 2 of 4)",
+    );
+    const gaveUp = HangarService.hangarEnvironmentStatus(
+      environment({ state: "stopped", problem: oom }),
+    );
+    expect(gaveUp).toMatchObject({ _tag: "failed", detail: oom.message, problem: oom });
+    expect(
+      HangarService.hangarStatusText(
+        HangarService.hangarEnvironmentStatus(
+          environment({ state: "deleted", spec: { lifecycle: { ttl: "14d" } } }),
+        )!,
+      ).detail,
+    ).toBe("This cloud environment was deleted after 14 days without use.");
+  });
+});
+
+/** A broker that serves one environment: its current state, then `events` on the event stream. */
+const makeBroker = (initial: HangarEnvironment, events: ReadonlyArray<HangarEnvironment>) => {
+  const calls: Array<string> = [];
+  let current = initial;
+  const json = (request: Parameters<typeof HttpClientResponse.fromWeb>[0], body: unknown) =>
+    HttpClientResponse.fromWeb(request, new Response(JSON.stringify(body), { status: 200 }));
+  const http = HttpClient.make((request) =>
+    Effect.sync(() => {
+      const path = new URL(request.url).pathname;
+      calls.push(`${request.method} ${path}`);
+      if (path.endsWith(":start")) {
+        current = environment({ state: "provisioning" });
+        return json(request, current);
+      }
+      if (path.endsWith(":connect")) {
+        if (current.state !== "ready") {
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ error: { code: "conflict", message: "not ready" } }), {
+              status: 409,
+            }),
+          );
+        }
+        return json(request, {
+          endpoints: [
+            {
+              runtime: "t3-server",
+              kind: "ws",
+              url: "wss://env-1--t3-server.gw.test",
+              token: "g1",
+              expiresAt: "2099-01-01T00:00:00.000Z",
+            },
+          ],
+        });
+      }
+      if (path.endsWith("/events")) {
+        const stream = events.length > 0 ? events : [current];
+        current = stream[stream.length - 1]!;
+        return HttpClientResponse.fromWeb(
+          request,
+          new Response(
+            stream.map((entry) => `event: status\ndata: ${JSON.stringify(entry)}\n\n`).join(""),
+          ),
+        );
+      }
+      return json(request, current);
+    }),
+  );
+  const layer = HangarService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(
+          HangarService.HangarServerStore,
+          HangarService.HangarServerStore.of({
+            load: Effect.succeed([
+              {
+                id: "s1",
+                url: "hangar.test",
+                apiBase: "https://hangar.test/v1",
+                instanceName: "Test",
+                userId: "user",
+              },
+            ]),
+            save: () => Effect.void,
+          }),
+        ),
+        ConnectionCredentialStore.layerMemory([
+          ["hangar:s1", new BearerConnectionCredential({ token: "api" })],
+        ]),
+        Layer.succeed(HangarService.HangarGatewayTokenRegistry, new HangarGatewayTokens()),
+        Layer.succeed(HttpClient.HttpClient, http),
+      ),
+    ),
+  );
+  return { calls, layer };
+};
+
+const starts = (calls: ReadonlyArray<string>) => calls.filter((call) => call.endsWith(":start"));
+
+describe("Hangar.wake", () => {
+  it.effect("only follows an environment Hangar is recovering, then connects", () => {
+    const broker = makeBroker(environment({ state: "stopped", problem: oom, recovery }), [
+      environment({ state: "bootstrapping", recovery }),
+      environment({ state: "ready" }),
+    ]);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      yield* hangar.wake(gateway, { explicit: true });
+      expect(starts(broker.calls)).toEqual([]);
+      expect(broker.calls.at(-1)).toBe("POST /v1/environments/env-1:connect");
+      expect((yield* SubscriptionRef.get(hangar.statuses)).get(key)).toBeUndefined();
+    }).pipe(Effect.provide(broker.layer));
+  });
+
+  it.effect("starts an idle-stopped environment and gets a token for its new upstream", () => {
+    const broker = makeBroker(environment({ state: "stopped" }), [
+      environment({ state: "bootstrapping", phase: "pulling image" }),
+      environment({ state: "ready" }),
+    ]);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      yield* hangar.wake(gateway);
+      expect(starts(broker.calls)).toHaveLength(1);
+      expect(broker.calls.at(-1)).toBe("POST /v1/environments/env-1:connect");
+    }).pipe(Effect.provide(broker.layer));
+  });
+
+  it.effect("leaves an environment Hangar gave up on to the person's Start", () => {
+    const broker = makeBroker(environment({ state: "stopped", problem: oom }), []);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      const error = yield* Effect.flip(hangar.wake(gateway));
+      expect(error).toMatchObject({
+        _tag: "HangarEnvironmentFailedError",
+        providerMessage: oom.message,
+      });
+      expect(starts(broker.calls)).toEqual([]);
+    }).pipe(Effect.provide(broker.layer));
+  });
+});
+
+describe("Hangar.authorizeConnection", () => {
+  it.effect("reports a stopped environment without starting it", () => {
+    const broker = makeBroker(environment({ state: "stopped" }), []);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      const error = yield* Effect.flip(hangar.authorizeConnection(gateway));
+      expect(error).toMatchObject({
+        _tag: "ConnectionBlockedError",
+        detail: "This environment is stopped.",
+      });
+      expect(error.hop).toBeUndefined();
+      expect((yield* SubscriptionRef.get(hangar.statuses)).get(key)).toEqual({ _tag: "stopped" });
+      expect(starts(broker.calls)).toEqual([]);
+    }).pipe(Effect.provide(broker.layer));
+  });
+
+  it.effect("watches an environment Hangar is recovering and reconnects when it settles", () => {
+    const broker = makeBroker(environment({ state: "bootstrapping", problem: oom, recovery }), [
+      environment({ state: "bootstrapping", problem: oom, recovery }),
+      environment({ state: "ready" }),
+    ]);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      const settled = yield* hangar.settled.pipe(Stream.runHead, Effect.forkScoped);
+      yield* Effect.yieldNow;
+      const error = yield* Effect.flip(hangar.authorizeConnection(gateway));
+      expect(error.detail).toBe(
+        "Cloud environment went down: Ran out of memory (limit 8 GB). Restarting… (attempt 2 of 4)",
+      );
+      expect(Option.getOrUndefined(yield* Fiber.join(settled))).toEqual(gateway);
+      expect(starts(broker.calls)).toEqual([]);
+      yield* hangar.authorizeConnection(gateway);
+      expect((yield* SubscriptionRef.get(hangar.statuses)).get(key)).toBeUndefined();
+    }).pipe(Effect.provide(broker.layer));
+  });
+});
