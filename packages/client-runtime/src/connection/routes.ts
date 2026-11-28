@@ -275,6 +275,11 @@ export function mergeLearnedRoutes(input: {
     return null;
   }
   const activeProfile = Option.getOrNull(input.activeRoute.profile);
+  // A gateway-fronted environment is reached only through its gateway; its own addresses are a
+  // container's, unreachable from here and outside the gateway's auth.
+  if (activeProfile?._tag === "BearerConnectionProfile" && activeProfile.gateway !== undefined) {
+    return null;
+  }
   const authorization =
     active._tag === "RelayConnectionTarget" ||
     (activeProfile?._tag === "BearerConnectionProfile" &&

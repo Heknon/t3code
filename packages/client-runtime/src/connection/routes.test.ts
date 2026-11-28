@@ -184,6 +184,28 @@ describe("learned routes", () => {
     });
   });
 
+  it("learns nothing behind a Hangar gateway, whose environment's own addresses are a container's", () => {
+    const gateway = direct("hangar", "http://env-1--t3-server.localhost:8081/");
+    const profile = Option.getOrThrow(gateway.profile) as BearerConnectionProfile;
+    const viaHangar = {
+      target: gateway.target,
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...profile,
+          gateway: { kind: "hangar", serverId: "s1", envId: "env-1" },
+        }),
+      ),
+    };
+    expect(
+      mergeLearnedRoutes({
+        entry: { ...viaHangar, enabled: true },
+        activeRoute: viaHangar,
+        reported: [{ httpBaseUrl: "http://172.17.0.5:3773/" }],
+        allowInsecure: true,
+      }),
+    ).toBeNull();
+  });
+
   it("replaces a learned LAN address when the server reports a new one", () => {
     const first = mergeLearnedRoutes({
       entry: relayOnly,
