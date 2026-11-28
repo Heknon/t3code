@@ -9,6 +9,7 @@ import { useState } from "react";
 
 import { currentClientMetadata } from "~/connection/platform";
 import { hangar } from "~/hangar/state";
+import { useStartCloudThread } from "~/hangar/useStartCloudThread";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { Button } from "../ui/button";
@@ -16,7 +17,6 @@ import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { HangarCloudDialog } from "../hangar/HangarCloudDialog";
 import { hangarFailureText } from "../hangar/hangarText";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -176,8 +176,7 @@ function HangarServerRows({ server }: { readonly server: Hangar.HangarServerReco
   const templates = useAtomValue(hangar.templatesAtom(server.id));
   const removeServer = useAtomCommand(hangar.removeServer);
   const setEnvironmentScope = useAtomCommand(hangar.setEnvironmentScope);
-  // The template the "New cloud environment" dialog opens with; null while it is closed.
-  const [creating, setCreating] = useState<string | null>(null);
+  const startCloudThread = useStartCloudThread();
 
   const remove = async () => {
     const confirmed = await requestConfirmDialog(
@@ -202,9 +201,6 @@ function HangarServerRows({ server }: { readonly server: Hangar.HangarServerReco
         }
         control={
           <div className="flex gap-2">
-            <Button size="sm" onClick={() => setCreating("")}>
-              <T>New cloud environment</T>
-            </Button>
             <Button
               size="sm"
               variant="ghost"
@@ -252,20 +248,18 @@ function HangarServerRows({ server }: { readonly server: Hangar.HangarServerReco
           title={<span className="font-mono text-xs">{template.name}</span>}
           description={template.description ?? null}
           control={
-            <Button size="sm" variant="outline" onClick={() => setCreating(template.name)}>
-              <T>New environment</T>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                void startCloudThread({ serverId: server.id, template: template.name })
+              }
+            >
+              <T>New thread</T>
             </Button>
           }
         />
       ))}
-      <HangarCloudDialog
-        key={creating ?? ""}
-        open={creating !== null}
-        onOpenChange={(open) => !open && setCreating(null)}
-        serverId={server.id}
-        {...(creating ? { template: creating } : {})}
-        startThread={false}
-      />
     </>
   );
 }

@@ -2,11 +2,16 @@ import type {
   EnvironmentPresentation,
   PreparedConnection,
 } from "@t3tools/client-runtime/connection";
-import { connectionCatalogDisplayUrl } from "@t3tools/client-runtime/connection";
+import {
+  connectionCatalogDisplayUrl,
+  connectionCatalogGateway,
+} from "@t3tools/client-runtime/connection";
+import { hangarCloudLabel } from "@t3tools/client-runtime/hangar";
 import type { EnvironmentId, ServerConfig } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 
+import { m } from "../i18n/messages";
 import type { SavedRemoteConnection } from "../lib/connection";
 import type { EnvironmentRuntimeState } from "./remote-runtime-types";
 
@@ -59,9 +64,15 @@ export function createRemoteEnvironmentProjectionAtoms(input: {
 
       previousEntry = presentation.entry;
       previousPrepared = prepared;
+      const cloud = connectionCatalogGateway(presentation.entry);
       previous = {
         environmentId,
-        environmentLabel: presentation.entry.target.label,
+        // Recomputed when the entry changes; a language switch shows on the next change.
+        environmentLabel:
+          cloud === undefined
+            ? presentation.entry.target.label
+            : hangarCloudLabel(cloud.template, m),
+        ...(cloud === undefined ? {} : { cloud }),
         pairingUrl: displayUrl,
         displayUrl,
         httpBaseUrl,

@@ -132,7 +132,7 @@ function ConfiguredSettingsRouteScreen() {
           disabled: !isLoaded,
           onPress: () => navigation.navigate("SettingsAuth"),
         },
-        environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
+        environmentsRow(gt("Environments"), machineCount(savedConnectionsById)),
         {
           id: "SettingsNotifications",
           icon: "bell.badge",
@@ -149,10 +149,14 @@ function LocalSettingsRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <SettingsList
-      connections={[environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length)]}
+      connections={[environmentsRow(gt("Environments"), machineCount(savedConnectionsById))]}
     />
   );
 }
+
+// Cloud threads' instances are not machines the person manages here.
+const machineCount = (connections: Readonly<Record<string, { readonly cloud?: unknown }>>) =>
+  Object.values(connections).filter((connection) => connection.cloud === undefined).length;
 
 function environmentsRow(label: string, count: number): SettingsListRow {
   return {

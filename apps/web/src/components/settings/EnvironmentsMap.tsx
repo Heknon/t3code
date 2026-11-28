@@ -60,6 +60,7 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import {
   type EnvironmentPresentation,
+  isMachineEnvironment,
   useEnvironments,
   useRelayEnvironmentDiscovery,
   useRetainedRelayEnvironments,
@@ -274,7 +275,8 @@ function useConnectMachines() {
 function useFleetGraph() {
   const gt = useGT();
   const m = useMessages();
-  const { environments } = useEnvironments();
+  // Cloud threads' instances are Hangar's to manage, not machines on this map.
+  const environments = useEnvironments().environments.filter(isMachineEnvironment);
   const hosts = usePeerLinkHosts();
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));

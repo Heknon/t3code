@@ -10,15 +10,17 @@ Hangar is an open-source control plane that gives each task a fresh cloud machin
 
 When you sign in with a password, T3 Code creates a personal API token named for this device (for example "T3 Code on iPhone 16") and keeps only that token, in the device's secure storage; your password and the sign-in session are not stored. To sign a device out, revoke its token in Hangar's console.
 
-T3 Code lists your environments on that server with their state. Select an environment to see its details, the error from a failed setup, and **Start**, **Stop**, **Delete** and **Add to T3 Code**. **Start** on an environment you added to T3 Code also reconnects it once it is up.
+The server's templates appear under it, each with what it is for.
 
 ## Start a thread in the cloud
 
-Open the command palette and choose **New thread in a cloud environment**, or select **New cloud environment** in **Settings → Connections → Hangar**. Pick a template, optionally a repository and branch, and select **Create**. T3 Code shows Hangar's progress, connects once the environment is ready, and opens a new thread in its project.
+Templates are where you choose to run, like a machine. In a new thread, open **Run on** (on mobile, **Environment**) and pick a template under **Cloud**. You can keep typing: the composer shows Hangar's progress while it creates or wakes the environment, and the thread moves there once it is ready. Sending waits until then. If it fails, the composer says why, with **Retry**, and the thread stays on the machine it was on; pick a machine in **Run on** to go back at any time.
 
-Turn off **Use the repository's own environment config** to ignore the repository's `.hangar/devcontainer.json` and use only the template.
+The command palette's **New cloud thread** starts a thread with the template you used last, and each template in **Settings → Connections → Hangar** has **New thread**. A project with a Git remote is cloned in the environment; a thread without a repository starts there without a project.
 
-By default each cloud thread gets its own environment. To have threads for the same repository share one, set **Cloud environments** to **Per project** for that Hangar server in Settings. A new thread then reuses the repository's environment for the same template, starting it if it stopped, and only creates one when there is none. Threads without a repository always get their own environment.
+By default each cloud thread gets its own environment. To have threads for the same repository share one, set **Cloud environments** to **Per project** for that Hangar server in Settings. Picking the same template for that repository then reuses its environment, starting it if it stopped.
+
+The environment behind a cloud thread is not one of your machines: it is labelled by its template, such as "Cloud · default", and not listed in Settings. The thread's details show its instance, with **Stop** and **Open Hangar**; Hangar's console is where you manage instances. An instance you stop stays stopped until you press **Start** or send a message.
 
 ## When environments stop and wake
 
@@ -26,7 +28,7 @@ An environment stops some hours after you last used it: when no device is connec
 
 Opening one of its threads, or choosing it for a new thread, wakes it again; seeing it in a list does not. That takes a few seconds on Docker and up to about a minute on Kubernetes, and the composer shows its progress. A message you send meanwhile waits in the composer as **Sending when ready** and goes out once the environment is back; press Escape or edit it to keep it as a draft instead.
 
-If you never come back, Hangar deletes the environment and its disk after its TTL (for example 14 days without use). Its threads then say the environment was deleted.
+If you never come back, Hangar deletes the environment and its disk after its TTL (for example 14 days without use). T3 Code then forgets it, and a thread still open on it says its cloud environment was deleted.
 
 ## When an environment crashes
 
@@ -38,7 +40,7 @@ If Hangar gives up, the thread shows the problem with **Start** to try again and
 
 - **Agents need their own sign-in.** The cloud machine runs its own agent CLIs; sign in to a provider there from **Settings → Providers** while connected to it.
 - **Your laptop can sleep.** An agent turn keeps the environment running while it works, whether or not a device is connected.
-- **Stopping keeps the disk.** A stopped environment loses its running processes but keeps its files. **Delete** removes everything.
+- **Stopping keeps the disk.** A stopped environment loses its running processes but keeps its files. Deleting it in Hangar removes everything.
 - **Removing the Hangar server** from Settings does not stop its environments, but environments you added stop connecting until you add the server again.
-- **Mobile.** The iOS and Android apps add Hangar servers, list, create, start and stop environments, and show the same waking and crash states in a thread.
+- **Mobile.** The iOS and Android apps add Hangar servers, list their templates, pick one for a new thread, and show the same waking and crash states in a thread.
 - **Browsers need CORS on the broker.** The web app and desktop app call the Hangar broker from the page, so the broker (or a proxy in front of it) must allow T3 Code's origin. The mobile app does not need this.

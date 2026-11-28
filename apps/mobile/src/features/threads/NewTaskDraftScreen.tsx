@@ -84,7 +84,11 @@ import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import {
   useRemoteConnections,
   useRemoteEnvironmentRuntime,
+  useSavedRemoteConnection,
 } from "../../state/use-remote-environment-registry";
+import { hangarCloudLabel } from "@t3tools/client-runtime/hangar";
+import { Button } from "../../components/ui/Button";
+import { useNewTaskCloudPick } from "../hangar/useNewTaskCloudPick";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import {
   nextEnvironmentId,
@@ -573,10 +577,16 @@ export function NewTaskDraftScreen(props: {
     loadBranches();
   }, [loadBranches, selectedProject]);
 
-  const selectedEnvironmentLabel =
-    flow.environments.find(
-      (environment) => environment.environmentId === flow.selectedEnvironmentId,
-    )?.environmentLabel ?? gt("Environment");
+  const cloud = useNewTaskCloudPick();
+  const selectedConnection = useSavedRemoteConnection(flow.selectedEnvironmentId);
+  // A cloud instance is not among the machines listed, so its name comes from its connection.
+  const selectedEnvironmentLabel = cloud.pending
+    ? hangarCloudLabel(cloud.pending.template, m)
+    : (flow.environments.find(
+        (environment) => environment.environmentId === flow.selectedEnvironmentId,
+      )?.environmentLabel ??
+      selectedConnection?.environmentLabel ??
+      gt("Environment"));
   const availableCurrentBranchName =
     flow.availableBranches.find((branch) => branch.current)?.name ??
     flow.availableBranches.find((branch) => branch.isDefault)?.name ??
@@ -759,8 +769,15 @@ export function NewTaskDraftScreen(props: {
   // an empty loading surface here flashes between two already-cached threads.
   if (!selectedProject) return null;
 
+  const cloudBlockReason =
+    cloud.pick === null
+      ? null
+      : cloud.pick._tag === "failed"
+        ? gt("The cloud environment did not start. Retry, or dismiss to stay on this machine.")
+        : cloud.sentence;
   const setupBlockReason =
-    isIncomingShareReady && !isImportingShare
+    cloudBlockReason ??
+    (isIncomingShareReady && !isImportingShare
       ? cloneBlocksStart
         ? gt("Wait for the project clone to finish.")
         : flow.submitting
@@ -769,7 +786,7 @@ export function NewTaskDraftScreen(props: {
               (!flow.isGitRepoKnown || (flow.isGitRepo && !flow.selectedBranchName))
             ? gt("Choose a base branch before creating a worktree.")
             : null
-      : gt("Wait for shared content to finish importing.");
+      : gt("Wait for shared content to finish importing."));
   const chooseProject = () => {
     if (isComposerInteractionLocked) {
       return;
@@ -1017,8 +1034,40 @@ export function NewTaskDraftScreen(props: {
     </View>
   );
 
+  const cloudStatus =
+    cloud.pick === null ? null : (
+      <View className="gap-2 px-3 pb-2">
+        <Text
+          className={
+            cloud.pick._tag === "failed"
+              ? "text-sm text-danger-foreground"
+              : "text-sm text-foreground-muted"
+          }
+          numberOfLines={3}
+        >
+          {cloud.pick._tag === "failed"
+            ? gt("Cloud environment did not start: {reason}", { reason: cloud.sentence ?? "" })
+            : cloud.sentence}
+        </Text>
+        {cloud.pick._tag === "failed" ? (
+          <View className="flex-row gap-2">
+            <Button
+              size="compact"
+              label={gt("Retry")}
+              onPress={() =>
+                cloud.pick?._tag === "failed" &&
+                cloud.start({ serverId: cloud.pick.serverId, template: cloud.pick.template })
+              }
+            />
+            <Button size="compact" tone="text" label={gt("Dismiss")} onPress={cloud.dismiss} />
+          </View>
+        ) : null}
+      </View>
+    );
+
   const draftControls = (viewportHeight: number) => (
     <View className="pb-1">
+      {cloudStatus}
       {projectClone && projectClone.phase !== "done" && selectedProject ? (
         <View className="px-1 pb-2">
           <ProjectCloneBanner

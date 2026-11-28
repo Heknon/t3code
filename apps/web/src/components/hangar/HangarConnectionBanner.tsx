@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtom, useAtomValue } from "@effect/atom-react";
 import type { ConnectionGateway } from "@t3tools/client-runtime/connection";
 import { resolveMarkedText } from "@t3tools/client-runtime/errors";
 import { Hangar } from "@t3tools/client-runtime/hangar";
@@ -82,14 +82,20 @@ export function useWakeHangarOnOpen(
   status: Hangar.HangarEnvironmentStatus | undefined,
 ) {
   const wake = useAtomCommand(hangar.wake, { reportFailure: false });
-  const stopped = status?._tag === "stopped";
+  const stoppedOnPurpose = useAtomValue(hangar.stoppedOnPurposeAtom);
+  const stopped =
+    status?._tag === "stopped" && environmentId !== null && !stoppedOnPurpose[environmentId];
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the Hangar environment once the opened thread's connection reports it stopped
   useEffect(() => {
     if (stopped && environmentId !== null) void wake({ environmentId });
   }, [stopped, environmentId, wake]);
 }
 
-function consoleUrl(apiBase: string | undefined, envId: string): string | null {
+/** The Hangar console page for one environment, where its instance is managed. */
+export function hangarConsoleEnvironmentUrl(
+  apiBase: string | undefined,
+  envId: string,
+): string | null {
   if (apiBase === undefined) return null;
   try {
     return `${new URL(apiBase).origin}/environments/${encodeURIComponent(envId)}`;
@@ -148,13 +154,23 @@ export function useHangarComposerBanner(
   const messages = useMessages();
   const servers = useAtomValue(hangar.serversValueAtom);
   const wake = useAtomCommand(hangar.wake, { reportFailure: false });
+  const [stoppedOnPurpose, setStoppedOnPurpose] = useAtom(hangar.stoppedOnPurposeAtom);
   const gateway = hangarGatewayOf(environment);
   if (environment === null || gateway === undefined || status === undefined) return null;
   const environmentId = environment.environmentId;
   // A failed start shows in this banner through the status.
-  const start = (explicit: boolean) => void wake({ environmentId, explicit });
+  const start = (explicit: boolean) => {
+    if (stoppedOnPurpose[environmentId]) {
+      setStoppedOnPurpose(
+        Object.fromEntries(
+          Object.entries(stoppedOnPurpose).filter(([id]) => id !== environmentId),
+        ) as Record<string, true>,
+      );
+    }
+    void wake({ environmentId, explicit });
+  };
   const description = hangarStatusSentence(status, messages);
-  const openInHangar = consoleUrl(
+  const openInHangar = hangarConsoleEnvironmentUrl(
     servers.find((server) => server.id === gateway.serverId)?.apiBase,
     gateway.envId,
   );

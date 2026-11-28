@@ -1,5 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import type { HangarEnvironment, HangarProblem } from "@t3tools/hangar/protocol";
+import type { HangarProblem } from "@t3tools/hangar/protocol";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -22,6 +22,7 @@ import {
   hangarEnvironmentKey,
   type HangarEnvironmentScope,
   type HangarEnvironmentStatus,
+  type HangarForgottenEnvironment,
   type HangarServerRecord,
 } from "./service.ts";
 
@@ -144,6 +145,14 @@ export function createHangarAtoms<R, E>(
   });
 
   type Lifecycle = { readonly serverId: string; readonly envId: string };
+  /** An environment to add to T3 Code, with the template the person knows it by. */
+  type Connectable = Lifecycle & { readonly template?: string };
+  const gatewayFor = (input: Connectable): ConnectionGateway => ({
+    kind: "hangar",
+    serverId: input.serverId,
+    envId: input.envId,
+    ...(input.template === undefined ? {} : { template: input.template }),
+  });
   /**
    * The person's Start. An environment added to T3 Code wakes through its connection, which
    * reconnects once it is up; any other only starts.
@@ -166,6 +175,14 @@ export function createHangarAtoms<R, E>(
       yield* hangar.startEnvironment(input.serverId, input.envId);
     }),
   });
+  /**
+   * Environments the person stopped from a thread this session, by T3 environment id. Opening
+   * the thread does not wake them again; Start or a sent message does.
+   */
+  const stoppedOnPurposeAtom = Atom.make<Readonly<Record<string, true>>>({}).pipe(
+    Atom.keepAlive,
+    Atom.withLabel("hangar-stopped-on-purpose"),
+  );
   const stopEnvironment = createRuntimeCommand(runtime, {
     label: "hangar:stop-environment",
     execute: (input: Lifecycle) =>
@@ -182,6 +199,13 @@ export function createHangarAtoms<R, E>(
     execute: (input: { readonly serverId: string } & CreateHangarEnvironmentInput) =>
       Effect.flatMap(Hangar, (hangar) => hangar.provisionEnvironment(input.serverId, input)),
   });
+  /** Remembers the template a cloud thread started from, so the next one offers it first. */
+  const rememberTemplate = createRuntimeCommand(runtime, {
+    label: "hangar:remember-template",
+    scheduler,
+    execute: (input: { readonly serverId: string; readonly template: string }) =>
+      Effect.flatMap(Hangar, (hangar) => hangar.rememberTemplate(input.serverId, input.template)),
+  });
   const setEnvironmentScope = createRuntimeCommand(runtime, {
     label: "hangar:set-environment-scope",
     scheduler,
@@ -193,10 +217,9 @@ export function createHangarAtoms<R, E>(
     label: "hangar:connect-environment",
     concurrency: {
       mode: "singleFlight",
-      key: (input: Lifecycle) => environmentKey(input.serverId, input.envId),
+      key: (input: Connectable) => environmentKey(input.serverId, input.envId),
     },
-    execute: (input: Lifecycle) =>
-      connectEnvironment({ kind: "hangar", serverId: input.serverId, envId: input.envId }),
+    execute: (input: Connectable) => connectEnvironment(gatewayFor(input)),
   });
 
   /** Waits for a new environment to be ready, then adds it to T3 Code. */
@@ -204,14 +227,10 @@ export function createHangarAtoms<R, E>(
     label: "hangar:connect-when-ready",
     concurrency: {
       mode: "singleFlight",
-      key: (input: Lifecycle) => environmentKey(input.serverId, input.envId),
+      key: (input: Connectable) => environmentKey(input.serverId, input.envId),
     },
-    execute: Effect.fn("Hangar.connectWhenReady")(function* (input: Lifecycle) {
-      const gateway: ConnectionGateway = {
-        kind: "hangar",
-        serverId: input.serverId,
-        envId: input.envId,
-      };
+    execute: Effect.fn("Hangar.connectWhenReady")(function* (input: Connectable) {
+      const gateway = gatewayFor(input);
       // A project's shared environment may already be in T3 Code; waking it reconnects it.
       const existing = yield* gatewayConnection(gateway);
       if (existing !== undefined) {
@@ -337,8 +356,26 @@ export function createHangarAtoms<R, E>(
     ),
   ).pipe(Atom.withLabel("hangar-statuses"));
 
+  const forgottenAtom = runtime.atom(
+    Stream.unwrap(Effect.map(Hangar, (hangar) => SubscriptionRef.changes(hangar.forgotten))),
+    { initialValue: new Map() as ReadonlyMap<string, HangarForgottenEnvironment> },
+  );
+  /** Why a saved environment is gone, when T3 Code forgot it because Hangar deleted it. */
+  const forgottenEnvironmentAtom = Atom.family((environmentId: string) =>
+    Atom.make((get) =>
+      AsyncResult.getOrElse(
+        get(forgottenAtom),
+        () => new Map() as ReadonlyMap<string, HangarForgottenEnvironment>,
+      ).get(environmentId),
+    ),
+  );
+
   return {
     connectWhenReady,
+    rememberTemplate,
+    stoppedOnPurposeAtom,
+    forgottenEnvironmentAtom: (environmentId: EnvironmentId) =>
+      forgottenEnvironmentAtom(environmentId),
     statusAtom: (gateway: ConnectionGateway) =>
       statusAtom(environmentKey(gateway.serverId, gateway.envId)),
     /** Every status by `hangarEnvironmentKey`, for lists that show many environments. */
@@ -368,23 +405,3 @@ export function createHangarAtoms<R, E>(
     connect,
   };
 }
-
-/** Which state badge an environment shows. */
-export type HangarStateTone = "success" | "warning" | "error" | "secondary";
-
-export const hangarStateTone = (state: HangarEnvironment["state"]): HangarStateTone => {
-  switch (state) {
-    case "ready":
-      return "success";
-    case "failed":
-      return "error";
-    case "pending":
-    case "provisioning":
-    case "bootstrapping":
-    case "stopping":
-      return "warning";
-    case "stopped":
-    case "deleted":
-      return "secondary";
-  }
-};

@@ -457,26 +457,29 @@ function useEnvironmentOptions(
     const runtimeByEnvironmentId = new Map(
       connectedEnvironments.map((environment) => [environment.environmentId, environment] as const),
     );
-    const options = Object.values(savedConnectionsById).map((connection) => {
-      const config = serverConfigByEnvironmentId.get(connection.environmentId);
-      const runtime = runtimeByEnvironmentId.get(connection.environmentId);
-      return {
-        environmentId: connection.environmentId,
-        label: connection.environmentLabel,
-        platform: platformFromOs(config?.environment.platform.os ?? null),
-        machine: resolveEnvironmentMachineKind(config ?? null),
-        baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
-        newProjectsRoot: config?.newProjectsRoot ?? null,
-        connectionState: runtime?.connectionState ?? "available",
-        connectionError: runtime?.connectionError ?? null,
-        ...(runtime?.i18nConnectionError === undefined
-          ? {}
-          : { i18nConnectionError: runtime.i18nConnectionError }),
-        connectionErrorTraceId: runtime?.connectionErrorTraceId ?? null,
-        ghqCloneLayout: config?.settings.ghqCloneLayout === true,
-        offeredSourceControlProviders: config?.settings.offeredSourceControlProviders,
-      };
-    });
+    // Projects are added to machines; a cloud thread's instance clones its own repository.
+    const options = Object.values(savedConnectionsById)
+      .filter((connection) => connection.cloud === undefined)
+      .map((connection) => {
+        const config = serverConfigByEnvironmentId.get(connection.environmentId);
+        const runtime = runtimeByEnvironmentId.get(connection.environmentId);
+        return {
+          environmentId: connection.environmentId,
+          label: connection.environmentLabel,
+          platform: platformFromOs(config?.environment.platform.os ?? null),
+          machine: resolveEnvironmentMachineKind(config ?? null),
+          baseDirectory: config?.settings.addProjectBaseDirectory ?? null,
+          newProjectsRoot: config?.newProjectsRoot ?? null,
+          connectionState: runtime?.connectionState ?? "available",
+          connectionError: runtime?.connectionError ?? null,
+          ...(runtime?.i18nConnectionError === undefined
+            ? {}
+            : { i18nConnectionError: runtime.i18nConnectionError }),
+          connectionErrorTraceId: runtime?.connectionErrorTraceId ?? null,
+          ghqCloneLayout: config?.settings.ghqCloneLayout === true,
+          offeredSourceControlProviders: config?.settings.offeredSourceControlProviders,
+        };
+      });
     return Arr.sort(
       options.filter(
         (environment) =>

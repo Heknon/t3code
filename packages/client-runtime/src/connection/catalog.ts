@@ -25,6 +25,8 @@ export const ConnectionGateway = Schema.Struct({
   /** The saved Hangar server that mints the gateway's tokens. */
   serverId: Schema.String,
   envId: Schema.String,
+  /** The Hangar template it was made from; the person knows it by this, never by its id. */
+  template: Schema.optionalKey(Schema.String),
 });
 export type ConnectionGateway = typeof ConnectionGateway.Type;
 
@@ -44,6 +46,14 @@ export class BearerConnectionProfile extends Schema.TaggedClass<BearerConnection
     gateway: Schema.optionalKey(ConnectionGateway),
   },
 ) {}
+
+/** The Hangar environment behind a saved connection, when it goes through Hangar's gateway. */
+export function connectionCatalogGateway(
+  entry: Pick<ConnectionCatalogEntry, "profile">,
+): ConnectionGateway | undefined {
+  const profile = Option.getOrUndefined(entry.profile);
+  return profile?._tag === "BearerConnectionProfile" ? profile.gateway : undefined;
+}
 
 export class SshConnectionProfile extends Schema.TaggedClass<SshConnectionProfile>()(
   "SshConnectionProfile",

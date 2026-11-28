@@ -4,11 +4,22 @@ import { useAtomValue } from "@effect/atom-react";
 import { shortcutLabelForCommand } from "../keybindings";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { PlusIcon, ScaleIcon } from "lucide-react";
+import { hangarCloudLabel } from "@t3tools/client-runtime/hangar";
+import { CloudIcon, PlusIcon, ScaleIcon } from "lucide-react";
 import { memo } from "react";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 
-import { ADD_TO_MACHINE_LABEL_CLASS, type EnvironmentOption } from "./BranchToolbar.logic";
+import {
+  ADD_TO_MACHINE_LABEL_CLASS,
+  type CloudRunOn,
+  cloudTemplateValue,
+  type EnvironmentOption,
+  machineEnvironmentOptions,
+  parseCloudTemplateValue,
+  resolveActiveCloudChoice,
+} from "./BranchToolbar.logic";
+import { CloudTemplateItemContent, cloudGroupLabel } from "./CloudTemplateItemContent";
+import { Spinner } from "./ui/spinner";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useComposerMenuProps } from "./chat/composerEventScope";
 import {
@@ -29,6 +40,7 @@ interface BranchToolbarEnvironmentSelectorProps {
   availableEnvironments: readonly EnvironmentOption[];
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
   onAddToMachine?: (() => void) | undefined;
+  cloud?: CloudRunOn | undefined;
 }
 
 // Action values cannot collide with server-minted environment IDs.
@@ -44,8 +56,10 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   availableEnvironments,
   onEnvironmentChange,
   onAddToMachine,
+  cloud,
 }: BranchToolbarEnvironmentSelectorProps) {
   const gt = useGT();
+  const messages = useMessages();
   const composerFloatingLayerProps = useComposerMenuProps();
   const shortcutLabel = shortcutLabelForCommand(
     useAtomValue(primaryServerKeybindingsAtom),
@@ -53,17 +67,54 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   );
   const activeEnvironment =
     availableEnvironments.find((env) => env.environmentId === environmentId) ?? null;
+  const machines = machineEnvironmentOptions(availableEnvironments);
+  const cloudChoice = resolveActiveCloudChoice(activeEnvironment, cloud?.pending ?? null);
+  const cloudBusy = cloud?.pending != null;
+  const activeLabel = cloud?.pending
+    ? hangarCloudLabel(cloud.pending.template, messages)
+    : activeEnvironment?.label;
 
   const environmentItems = [
     ...(onAutoEnvironment
       ? [{ value: AUTO_VALUE, label: autoEnvironmentLabel ?? gt("Auto balance") }]
       : []),
-    ...availableEnvironments.map((env) => ({
+    ...machines.map((env) => ({
       value: environmentValue(env.environmentId),
       label: env.label,
     })),
+    ...(cloud?.groups ?? []).flatMap((group) =>
+      group.templates.map((template) => ({
+        value: cloudTemplateValue({ serverId: group.serverId, template: template.name }),
+        label: hangarCloudLabel(template.name, messages),
+      })),
+    ),
+    // The instance a started cloud thread runs on, whatever its server offers now.
+    ...(activeEnvironment?.cloud
+      ? [
+          {
+            value: environmentValue(activeEnvironment.environmentId),
+            label: activeEnvironment.label,
+          },
+        ]
+      : []),
     ...(onAddToMachine ? [{ value: ADD_MACHINE_VALUE, label: gt("Add to another machine") }] : []),
   ];
+  const selectedValue = autoEnvironmentLabel
+    ? AUTO_VALUE
+    : cloudChoice !== null &&
+        environmentItems.some((item) => item.value === cloudTemplateValue(cloudChoice))
+      ? cloudTemplateValue(cloudChoice)
+      : environmentValue(environmentId);
+  const triggerIcon = cloudBusy ? (
+    <Spinner className="size-3 shrink-0" />
+  ) : activeEnvironment?.cloud || cloud?.pending ? (
+    <CloudIcon className="size-3 shrink-0" aria-hidden="true" />
+  ) : (
+    <EnvironmentMachineIcon
+      kind={activeEnvironment?.machine ?? "server"}
+      className="size-3 shrink-0"
+    />
+  );
 
   // Match the xs control's height and padding: the composer strip has no min-height,
   // and its glass seam assumes that height even when this label is the only control.
@@ -73,27 +124,34 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 border border-transparent px-1.75 font-normal text-muted-foreground/70 text-sm sm:h-6 sm:text-xs"
         data-composer-context-control
       >
-        <EnvironmentMachineIcon
-          kind={activeEnvironment?.machine ?? "server"}
-          className="size-3 shrink-0"
-        />
-        <ComposerContextLabel>{activeEnvironment?.label ?? gt("Run on")}</ComposerContextLabel>
+        {triggerIcon}
+        <ComposerContextLabel>{activeLabel ?? gt("Run on")}</ComposerContextLabel>
       </span>
     );
     return (
-      <SharedTooltipTrigger render={lockedRow} label={activeEnvironment?.label ?? gt("Run on")} />
+      <SharedTooltipTrigger
+        render={lockedRow}
+        label={
+          activeEnvironment?.cloud
+            ? `${activeEnvironment.label} · ${activeEnvironment.cloud.envId}`
+            : (activeLabel ?? gt("Run on"))
+        }
+      />
     );
   }
 
   return (
     <Select
       modal={false}
-      value={autoEnvironmentLabel ? AUTO_VALUE : environmentValue(environmentId)}
+      value={selectedValue}
       onValueChange={(value) => {
+        const cloudPick = value ? parseCloudTemplateValue(value) : null;
         if (value === ADD_MACHINE_VALUE) {
           onAddToMachine?.();
         } else if (value === AUTO_VALUE) {
           onAutoEnvironment?.();
+        } else if (cloudPick !== null) {
+          cloud?.onPick(cloudPick);
         } else if (value?.startsWith("env:")) {
           onEnvironmentChange?.(value.slice(4) as EnvironmentId);
         }
@@ -112,7 +170,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         }
         label={
           <>
-            {autoEnvironmentLabel ?? activeEnvironment?.label ?? gt("Run on")}
+            {autoEnvironmentLabel ?? activeLabel ?? gt("Run on")}
             {shortcutLabel ? ` · ${shortcutLabel}` : null}
           </>
         }
@@ -120,10 +178,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         {autoEnvironmentLabel ? (
           <ScaleIcon className="size-3 shrink-0" aria-hidden="true" />
         ) : (
-          <EnvironmentMachineIcon
-            kind={activeEnvironment?.machine ?? "server"}
-            className="size-3 shrink-0"
-          />
+          triggerIcon
         )}
         <ComposerContextLabel>
           <SelectValue />
@@ -147,7 +202,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
               </span>
             </SelectItem>
           )}
-          {availableEnvironments.map((env) => (
+          {machines.map((env) => (
             <SelectItem
               key={env.environmentId}
               value={environmentValue(env.environmentId)}
@@ -159,6 +214,15 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
               </span>
             </SelectItem>
           ))}
+          {activeEnvironment?.cloud &&
+          selectedValue === environmentValue(activeEnvironment.environmentId) ? (
+            <SelectItem value={environmentValue(activeEnvironment.environmentId)}>
+              <span className="inline-flex items-center gap-1.5">
+                <CloudIcon className="size-3" aria-hidden="true" />
+                {activeEnvironment.label}
+              </span>
+            </SelectItem>
+          ) : null}
           {onAddToMachine ? (
             <SelectItem value={ADD_MACHINE_VALUE}>
               <span className={ADD_TO_MACHINE_LABEL_CLASS}>
@@ -168,6 +232,21 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
             </SelectItem>
           ) : null}
         </SelectGroup>
+        {(cloud?.groups ?? []).map((group) => (
+          <SelectGroup key={group.serverId}>
+            <SelectGroupLabel>
+              {cloudGroupLabel(group, cloud?.groups.length ?? 0, gt)}
+            </SelectGroupLabel>
+            {group.templates.map((template) => (
+              <SelectItem
+                key={template.name}
+                value={cloudTemplateValue({ serverId: group.serverId, template: template.name })}
+              >
+                <CloudTemplateItemContent template={template} />
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        ))}
       </SelectPopup>
     </Select>
   );

@@ -6,6 +6,8 @@ import {
   type ProjectId,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
+import type { ConnectionGateway } from "@t3tools/client-runtime/connection";
+import type { HangarCloudChoice, HangarCloudTemplateGroup } from "@t3tools/client-runtime/hangar";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
 import * as Schema from "effect/Schema";
@@ -34,6 +36,8 @@ export interface EnvironmentOption {
   label: string;
   isPrimary: boolean;
   machine: EnvironmentMachineKind;
+  /** A cloud thread's instance: listed under its template, never as a machine. */
+  cloud?: ConnectionGateway;
 }
 
 /** "Add to another machine" stays muted until hovered: easy to find, quieter than the machines. */
@@ -430,3 +434,45 @@ export function shouldIncludeBranchPickerItem(input: {
     lowerItemValue.includes(sanitizedQuery)
   );
 }
+
+export type CloudTemplateGroup = HangarCloudTemplateGroup;
+
+/** The "Run on" picker's cloud templates, for a draft that may move to the cloud. */
+export interface CloudRunOn {
+  readonly groups: ReadonlyArray<CloudTemplateGroup>;
+  /** The template the draft is moving to, while its environment is made or woken. */
+  readonly pending: HangarCloudChoice | null;
+  readonly onPick: (choice: HangarCloudChoice) => void;
+}
+
+const CLOUD_VALUE_PREFIX = "cloud:";
+
+// Action values cannot collide with server-minted environment IDs.
+export const cloudTemplateValue = (choice: HangarCloudChoice) =>
+  `${CLOUD_VALUE_PREFIX}${choice.serverId}\u0000${choice.template}`;
+
+export function parseCloudTemplateValue(value: string): HangarCloudChoice | null {
+  if (!value.startsWith(CLOUD_VALUE_PREFIX)) return null;
+  const rest = value.slice(CLOUD_VALUE_PREFIX.length);
+  const split = rest.indexOf("\u0000");
+  return split === -1 ? null : { serverId: rest.slice(0, split), template: rest.slice(split + 1) };
+}
+
+/** The template "Run on" shows as chosen: the one a draft is moving to, else its instance's. */
+export function resolveActiveCloudChoice(
+  activeEnvironment: Pick<EnvironmentOption, "cloud"> | null,
+  pending: HangarCloudChoice | null,
+): HangarCloudChoice | null {
+  if (pending !== null) return pending;
+  const cloud = activeEnvironment?.cloud;
+  return cloud?.template === undefined
+    ? null
+    : { serverId: cloud.serverId, template: cloud.template };
+}
+
+/** The machines "Run on" lists; cloud instances show under their template instead. */
+export const machineEnvironmentOptions = <
+  T extends Pick<EnvironmentOption, "environmentId" | "cloud">,
+>(
+  options: ReadonlyArray<T>,
+): ReadonlyArray<T> => options.filter((option) => option.cloud === undefined);

@@ -23,6 +23,9 @@ import {
   type ReactNode,
 } from "react";
 import { useGT, useMessages } from "gt-react-native";
+import { useAtomValue } from "@effect/atom-react";
+import { hangarCloudLabel } from "@t3tools/client-runtime/hangar";
+import { hangar } from "../../hangar/state";
 import * as Option from "effect/Option";
 import {
   AuthOrchestrationOperateScope,
@@ -219,6 +222,39 @@ function ThreadUnavailableScreen(props: {
   );
 }
 
+/** A thread whose cloud environment Hangar deleted, with its files, says so instead. */
+function CloudEnvironmentDeletedScreen(props: {
+  readonly template: string | undefined;
+  readonly onAction: () => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  return (
+    <ThreadRouteFallbackLayout>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: "center",
+          paddingHorizontal: 24,
+          paddingVertical: 32,
+        }}
+        className="bg-screen flex-1 android:bg-transparent"
+      >
+        <EmptyState
+          title={gt("Cloud environment deleted")}
+          detail={gt(
+            "Hangar deleted the cloud environment this thread ran on ({cloud}), along with its files. Start a new cloud thread to keep working.",
+            { cloud: hangarCloudLabel(props.template, messages) },
+          )}
+          actionLabel={gt("Back")}
+          onAction={props.onAction}
+        />
+      </ScrollView>
+    </ThreadRouteFallbackLayout>
+  );
+}
+
 /** A thread that can't load opens a new task in its environment instead of a dead end. */
 function UnavailableThreadDraftRedirect(props: { readonly environmentId: EnvironmentId }) {
   const navigation = useNavigation();
@@ -270,6 +306,9 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   const threadIdRaw = firstRouteParam(params.threadId);
   const environmentId = environmentIdRaw ? EnvironmentId.make(environmentIdRaw) : null;
   const routeEnvironmentRuntime = useRemoteEnvironmentRuntime(environmentId);
+  const forgottenCloud = useAtomValue(
+    hangar.forgottenEnvironmentAtom(environmentId ?? EnvironmentId.make("none")),
+  );
   const routeEnvironmentShellState = useEnvironmentShellReadiness(environmentId);
   const { onReconnectEnvironment } = useRemoteConnections();
   const navigation = useNavigation();
@@ -337,6 +376,15 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
 
   if (stillHydrating) {
     return withInspectorHeader(<OpeningThreadLoadingScreen />);
+  }
+
+  if (routeEnvironmentRuntime === null && forgottenCloud !== undefined) {
+    return withInspectorHeader(
+      <CloudEnvironmentDeletedScreen
+        template={forgottenCloud.template}
+        onAction={() => navigation.goBack()}
+      />,
+    );
   }
 
   if (

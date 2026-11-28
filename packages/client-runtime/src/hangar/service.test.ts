@@ -467,7 +467,9 @@ describe("layerForgetDeleted", () => {
           label: id,
           httpBaseUrl: "http://gw.test/",
           wsBaseUrl: "ws://gw.test/",
-          ...(envId ? { gateway: { kind: "hangar" as const, serverId: "s1", envId } } : {}),
+          ...(envId
+            ? { gateway: { kind: "hangar" as const, serverId: "s1", envId, template: "default" } }
+            : {}),
         }),
       ),
       enabled: true,
@@ -513,6 +515,10 @@ describe("layerForgetDeleted", () => {
         ),
       );
       expect(removed).toEqual(["cloud"]);
+      // A thread still open on it can say what happened.
+      const forgotten = yield* SubscriptionRef.get(hangar.forgotten);
+      expect([...forgotten.keys()]).toEqual(["cloud"]);
+      expect(forgotten.get("cloud")?.template).toBe("default");
     }).pipe(Effect.provide(broker.layer));
   });
 });

@@ -31,6 +31,7 @@ import { type MarkedText, translatableDetail } from "../errors/translatable.ts";
 import type { AddHangarServerInput } from "./signIn.ts";
 import {
   BearerConnectionCredential,
+  connectionCatalogGateway,
   type ConnectionCatalogEntry,
   type ConnectionGateway,
 } from "../connection/catalog.ts";
@@ -57,6 +58,8 @@ export const HangarServerRecord = Schema.Struct({
   userId: Schema.String,
   /** Whether a new cloud thread gets its own environment or shares its project's. */
   environmentScope: Schema.optionalKey(Schema.Literals(["thread", "project"])),
+  /** The template the person last started a cloud thread from, offered first next time. */
+  lastTemplate: Schema.optionalKey(Schema.String),
 });
 export type HangarServerRecord = typeof HangarServerRecord.Type;
 
@@ -320,6 +323,12 @@ export const pickProjectEnvironment = (
         b.lastActiveAt.localeCompare(a.lastActiveAt),
     )[0];
 
+/** A saved environment T3 Code forgot because Hangar deleted its environment. */
+export interface HangarForgottenEnvironment {
+  readonly template?: string;
+  readonly deletedAtMs: number;
+}
+
 /** What `/.well-known/hangar` says about signing in, read before the person picks a method. */
 export interface HangarServerSignIn {
   readonly instanceName: string;
@@ -339,6 +348,7 @@ export class Hangar extends Context.Service<
       serverId: string,
       scope: HangarEnvironmentScope,
     ) => Effect.Effect<void>;
+    readonly rememberTemplate: (serverId: string, template: string) => Effect.Effect<void>;
     readonly listTemplates: (
       serverId: string,
     ) => Effect.Effect<ReadonlyArray<HangarTemplate>, HangarError>;
@@ -414,6 +424,13 @@ export class Hangar extends Context.Service<
       gateway: ConnectionGateway,
       run: HangarInterruptedRun,
     ) => Effect.Effect<HangarProblem | undefined>;
+    /**
+     * Saved environments forgotten this session because Hangar deleted them, by T3 environment
+     * id, so a thread still open on one can say what happened instead of looking broken.
+     */
+    readonly forgotten: SubscriptionRef.SubscriptionRef<
+      ReadonlyMap<string, HangarForgottenEnvironment>
+    >;
   }
 >()("@t3tools/client-runtime/hangar/service/Hangar") {}
 
@@ -626,6 +643,20 @@ const make = Effect.gen(function* () {
     const next = yield* SubscriptionRef.updateAndGet(servers, (current) =>
       current.map((entry) =>
         entry.id === serverId ? { ...entry, environmentScope: scope } : entry,
+      ),
+    );
+    yield* store.save(next);
+  });
+
+  const rememberTemplate = Effect.fn("Hangar.rememberTemplate")(function* (
+    serverId: string,
+    template: string,
+  ) {
+    const current = yield* SubscriptionRef.get(servers);
+    if (current.find((entry) => entry.id === serverId)?.lastTemplate === template) return;
+    const next = yield* SubscriptionRef.updateAndGet(servers, (entries) =>
+      entries.map((entry) =>
+        entry.id === serverId ? { ...entry, lastTemplate: template } : entry,
       ),
     );
     yield* store.save(next);
@@ -893,6 +924,7 @@ const make = Effect.gen(function* () {
     addServer,
     removeServer,
     setEnvironmentScope,
+    rememberTemplate,
     listTemplates: withAccess(HangarApi.listTemplates),
     listEnvironments: withAccess(HangarApi.listEnvironments),
     createEnvironment,
@@ -918,6 +950,9 @@ const make = Effect.gen(function* () {
     wake,
     settled: Stream.fromPubSub(settledHub),
     interruptionReason,
+    forgotten: yield* SubscriptionRef.make<ReadonlyMap<string, HangarForgottenEnvironment>>(
+      new Map(),
+    ),
   });
 });
 
@@ -1051,7 +1086,8 @@ export const layerForgetDeleted = Layer.effectDiscard(
                 );
               }),
               (entry) =>
-                registry.remove(entry.target.environmentId).pipe(
+                rememberForgotten(hangar.forgotten, entry).pipe(
+                  Effect.andThen(registry.remove(entry.target.environmentId)),
                   Effect.tapError((error) =>
                     Effect.logWarning("Could not forget a deleted Hangar environment.", {
                       environmentId: entry.target.environmentId,
@@ -1070,10 +1106,23 @@ export const layerForgetDeleted = Layer.effectDiscard(
   }),
 );
 
-const gatewayOf = (entry: ConnectionCatalogEntry) => {
-  const profile = Option.getOrUndefined(entry.profile);
-  return profile?._tag === "BearerConnectionProfile" ? profile.gateway : undefined;
-};
+const gatewayOf = connectionCatalogGateway;
+
+const rememberForgotten = (
+  forgotten: SubscriptionRef.SubscriptionRef<ReadonlyMap<string, HangarForgottenEnvironment>>,
+  entry: ConnectionCatalogEntry,
+) =>
+  Clock.currentTimeMillis.pipe(
+    Effect.flatMap((deletedAtMs) =>
+      SubscriptionRef.update(forgotten, (current) => {
+        const template = gatewayOf(entry)?.template;
+        return new Map(current).set(entry.target.environmentId, {
+          deletedAtMs,
+          ...(template === undefined ? {} : { template }),
+        });
+      }),
+    ),
+  );
 
 /** Follows the environment's events until it is ready; fails when it fails, stops or is deleted. */
 export const waitUntilReady = Effect.fn("Hangar.waitUntilReady")(function* (

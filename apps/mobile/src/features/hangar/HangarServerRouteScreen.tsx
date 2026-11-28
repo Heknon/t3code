@@ -4,7 +4,6 @@ import type { HangarTemplate } from "@t3tools/client-runtime/hangar";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
 import { Linking, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -12,19 +11,16 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { hangar } from "../../hangar/state";
-import { cn } from "../../lib/cn";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { ConnectionFormField } from "../connection/ConnectionFormField";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { leaveSettingsPage } from "../settings/settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
 
 type HangarServerRouteParams = { readonly serverId: string };
-
-const NO_TEMPLATE = "";
 
 const failureText = (result: AsyncResult.AsyncResult<unknown, unknown>): string | null => {
   if (!AsyncResult.isFailure(result)) return null;
@@ -32,7 +28,7 @@ const failureText = (result: AsyncResult.AsyncResult<unknown, unknown>): string 
   return error instanceof Error ? error.message : String(error);
 };
 
-/** One Hangar server: its environments with their state and actions, and a form for a new one. */
+/** One Hangar server: its templates, how new cloud threads share environments, and its console. */
 export function HangarServerRouteScreen({ route }: StaticScreenProps<HangarServerRouteParams>) {
   const gt = useGT();
   const navigation = useNavigation();
@@ -72,7 +68,7 @@ export function HangarServerRouteScreen({ route }: StaticScreenProps<HangarServe
         }}
       >
         <View collapsable={false} className="gap-6">
-          <NewHangarEnvironmentForm serverId={serverId} />
+          <HangarTemplatesSection serverId={serverId} />
           <ListSection
             title={gt("Cloud environments")}
             footer={gt(
@@ -112,111 +108,33 @@ export function HangarServerRouteScreen({ route }: StaticScreenProps<HangarServe
   );
 }
 
-function NewHangarEnvironmentForm({ serverId }: { readonly serverId: string }) {
+/** The server's templates: what a new task can run on, picked under "Environment" in the task. */
+function HangarTemplatesSection({ serverId }: { readonly serverId: string }) {
   const gt = useGT();
   const templates = useAtomValue(hangar.templatesAtom(serverId));
-  const [template, setTemplate] = useState(NO_TEMPLATE);
-  const [repoUrl, setRepoUrl] = useState("");
-  const [state, setState] = useState<
-    | { readonly _tag: "idle" }
-    | { readonly _tag: "creating" }
-    | { readonly _tag: "waiting"; readonly envId: string; readonly reused: boolean }
-    | { readonly _tag: "failed"; readonly message: string }
-    | { readonly _tag: "connected"; readonly reused: boolean }
-  >({ _tag: "idle" });
-  const provision = useAtomCommand(hangar.provisionEnvironment, { reportFailure: false });
-  const connectWhenReady = useAtomCommand(hangar.connectWhenReady, { reportFailure: false });
   const options = AsyncResult.getOrElse(templates, () => [] as ReadonlyArray<HangarTemplate>);
-  const working = state._tag === "creating" || state._tag === "waiting";
-
-  const submit = async () => {
-    if (working) return;
-    setState({ _tag: "creating" });
-    const created = await provision({
-      serverId,
-      ...(template === NO_TEMPLATE ? {} : { template }),
-      ...(repoUrl.trim() === "" ? {} : { repo: { url: repoUrl.trim() } }),
-    });
-    if (!AsyncResult.isSuccess(created)) {
-      setState({ _tag: "failed", message: failureText(created) ?? "" });
-      return;
-    }
-    // Creation returns at once; the environment comes up over the next minutes.
-    const { environment, reused } = created.value;
-    setState({ _tag: "waiting", envId: environment.envId, reused });
-    const connected = await connectWhenReady({ serverId, envId: environment.envId });
-    setState(
-      AsyncResult.isSuccess(connected)
-        ? { _tag: "connected", reused }
-        : { _tag: "failed", message: failureText(connected) ?? "" },
-    );
-    if (AsyncResult.isSuccess(connected)) setRepoUrl("");
-  };
-
-  const note =
-    state._tag === "waiting"
-      ? state.reused
-        ? gt("Using this repository's environment {environment}…", {
-            environment: state.envId,
-          })
-        : gt("Creating {environment}… T3 Code adds it once it is ready.", {
-            environment: state.envId,
-          })
-      : state._tag === "connected"
-        ? state.reused
-          ? gt("Connected to this repository's environment")
-          : gt("Added to T3 Code")
-        : state._tag === "failed"
-          ? state.message || gt("Could not create the environment")
-          : null;
-
+  const failure = failureText(templates);
   return (
-    <View collapsable={false} className="gap-3">
-      <ListSection title={gt("New cloud environment")}>
-        <ListChoiceRow
-          label={gt("No template")}
-          selected={template === NO_TEMPLATE}
-          onPress={() => setTemplate(NO_TEMPLATE)}
-        />
-        {options.map((option) => (
-          <ListChoiceRow
-            key={option.name}
-            separated
+    <ListSection
+      title={gt("Templates")}
+      footer={gt(
+        "Choose a template under Environment when you start a new thread. Hangar creates its cloud environment, and you manage instances in Hangar.",
+      )}
+    >
+      {options.map((option) => (
+        <View key={option.name} className="bg-grouped-card">
+          <ListRowLayout
+            icon="cloud"
             label={option.name}
             {...(option.description ? { description: option.description } : {})}
-            selected={template === option.name}
-            onPress={() => setTemplate(option.name)}
           />
-        ))}
-      </ListSection>
-      <ConnectionFormField
-        label={gt("Repository (optional)")}
-        keyboardType="url"
-        autoCapitalize="none"
-        autoCorrect={false}
-        placeholder="https://github.com/owner/repo"
-        value={repoUrl}
-        onChangeText={setRepoUrl}
-      />
-      <ListSection>
-        <ListActionRow
-          icon="plus"
-          label={gt("Create environment")}
-          loading={working}
-          onPress={() => void submit()}
-        />
-      </ListSection>
-      {note ? (
-        <Text
-          accessibilityLiveRegion="polite"
-          className={cn(
-            "px-1 text-sm leading-normal",
-            state._tag === "failed" ? "text-danger-foreground" : "text-foreground-muted",
-          )}
-        >
-          {note}
+        </View>
+      ))}
+      {options.length === 0 ? (
+        <Text className="px-4 py-3 text-sm text-foreground-muted">
+          {failure ?? gt("This Hangar server offers no templates yet.")}
         </Text>
       ) : null}
-    </View>
+    </ListSection>
   );
 }
