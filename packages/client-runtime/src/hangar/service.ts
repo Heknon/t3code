@@ -11,6 +11,9 @@ import {
   type HangarProblem,
   type HangarRecovery,
   type HangarTemplate,
+  type HangarZone,
+  type HangarZoneApp,
+  type HangarZoneApprovals,
 } from "@t3tools/hangar/protocol";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -21,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
@@ -431,6 +435,48 @@ export class Hangar extends Context.Service<
     readonly forgotten: SubscriptionRef.SubscriptionRef<
       ReadonlyMap<string, HangarForgottenEnvironment>
     >;
+    /**
+     * Each environment's zones and their pending approvals, keyed by `hangarEnvironmentKey`. An
+     * entry is current while something follows it with `followZones`.
+     */
+    readonly zones: SubscriptionRef.SubscriptionRef<ReadonlyMap<string, ReadonlyArray<HangarZone>>>;
+    /**
+     * Follows an environment's zones into `zones` for as long as the stream runs, reconnecting
+     * after a pause when the broker's stream breaks. Emits the environment's zones on each change.
+     */
+    readonly followZones: (
+      serverId: string,
+      envId: string,
+    ) => Stream.Stream<ReadonlyArray<HangarZone>, HangarError>;
+    readonly zoneApps: (
+      serverId: string,
+      envId: string,
+      zoneId: string,
+    ) => Effect.Effect<ReadonlyArray<HangarZoneApp>, HangarError>;
+    readonly releaseZone: (
+      serverId: string,
+      envId: string,
+      zoneId: string,
+    ) => Effect.Effect<HangarZone, HangarError>;
+    readonly keepZone: (
+      serverId: string,
+      envId: string,
+      zoneId: string,
+      duration: string,
+    ) => Effect.Effect<HangarZone, HangarError>;
+    readonly extendZone: (
+      serverId: string,
+      envId: string,
+      zoneId: string,
+      input: { readonly by: string; readonly reason: string },
+    ) => Effect.Effect<HangarZone, HangarError>;
+    /** The zone requests this user may decide on the server, each time they change. */
+    readonly zoneApprovals: (serverId: string) => Stream.Stream<HangarZoneApprovals, HangarError>;
+    readonly decideZoneRequest: (
+      serverId: string,
+      requestId: string,
+      input: { readonly approve: boolean; readonly note?: string },
+    ) => Effect.Effect<void, HangarError>;
   }
 >()("@t3tools/client-runtime/hangar/service/Hangar") {}
 
@@ -918,6 +964,68 @@ const make = Effect.gen(function* () {
     return { environment, reused: false } satisfies HangarProvisionedEnvironment;
   });
 
+  const zones = yield* SubscriptionRef.make<ReadonlyMap<string, ReadonlyArray<HangarZone>>>(
+    new Map(),
+  );
+  const setZones = (key: string, list: ReadonlyArray<HangarZone>) =>
+    SubscriptionRef.update(zones, (current) => new Map(current).set(key, list));
+
+  // A broken stream reconnects after a pause; the broker sends the current zones first on each.
+  const RECONNECT = Schedule.spaced(Duration.seconds(5));
+
+  const followZones = (serverId: string, envId: string) =>
+    Stream.unwrap(
+      access(serverId).pipe(
+        Effect.map((serverAccess) =>
+          HangarApi.environmentUpdates(serverAccess, envId).pipe(
+            Stream.provideService(HttpClient.HttpClient, http),
+            Stream.filter((update) => update._tag === "zones"),
+            Stream.map((update) => update.zones),
+          ),
+        ),
+      ),
+    ).pipe(
+      Stream.tap((list) => setZones(hangarEnvironmentKey(serverId, envId), list)),
+      Stream.retry(RECONNECT),
+    );
+
+  const zoneApprovals = (serverId: string) =>
+    Stream.unwrap(
+      access(serverId).pipe(
+        Effect.map((serverAccess) =>
+          HangarApi.zoneRequestEvents(serverAccess).pipe(
+            Stream.provideService(HttpClient.HttpClient, http),
+          ),
+        ),
+      ),
+    ).pipe(Stream.retry(RECONNECT));
+
+  /** A zone action's answer replaces that zone in the map at once, before the stream says so. */
+  const updatedZone = (serverId: string, envId: string) => (zone: HangarZone) =>
+    SubscriptionRef.update(zones, (current) => {
+      const key = hangarEnvironmentKey(serverId, envId);
+      const list = current.get(key);
+      if (list === undefined) return current;
+      return new Map(current).set(
+        key,
+        list.map((entry) => (entry.zoneId === zone.zoneId ? zone : entry)),
+      );
+    }).pipe(Effect.as(zone));
+
+  const zoneAction =
+    <Args extends ReadonlyArray<unknown>>(
+      run: (
+        serverAccess: HangarApi.HangarServerAccess,
+        envId: string,
+        zoneId: string,
+        ...args: Args
+      ) => Effect.Effect<HangarZone, HangarApi.HangarRequestError, HttpClient.HttpClient>,
+    ) =>
+    (serverId: string, envId: string, zoneId: string, ...args: Args) =>
+      withAccess((serverAccess: HangarApi.HangarServerAccess) =>
+        run(serverAccess, envId, zoneId, ...args),
+      )(serverId).pipe(Effect.flatMap(updatedZone(serverId, envId)));
+
   return Hangar.of({
     servers,
     discoverServer,
@@ -952,6 +1060,18 @@ const make = Effect.gen(function* () {
     interruptionReason,
     forgotten: yield* SubscriptionRef.make<ReadonlyMap<string, HangarForgottenEnvironment>>(
       new Map(),
+    ),
+    zones,
+    followZones,
+    zoneApps: withAccess(HangarApi.zoneApps),
+    releaseZone: zoneAction(HangarApi.releaseZone),
+    keepZone: zoneAction(HangarApi.keepZone),
+    extendZone: zoneAction(HangarApi.extendZone),
+    zoneApprovals,
+    decideZoneRequest: Effect.fn("Hangar.decideZoneRequest")(
+      function* (serverId, requestId, input) {
+        yield* withAccess(HangarApi.decideZoneRequest)(serverId, requestId, input);
+      },
     ),
   });
 });

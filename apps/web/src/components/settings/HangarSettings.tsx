@@ -18,6 +18,7 @@ import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { hangarFailureText } from "../hangar/hangarText";
+import { HangarApprovals } from "../hangar/HangarApprovals";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
 export function HangarSettings() {
@@ -260,6 +261,7 @@ function HangarServerRows({ server }: { readonly server: Hangar.HangarServerReco
           }
         />
       ))}
+      <HangarApprovals server={server} />
     </>
   );
 }

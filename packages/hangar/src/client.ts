@@ -16,6 +16,9 @@ import {
   HangarLoginResponse,
   HangarTemplate,
   HangarWellKnown,
+  HangarZone,
+  HangarZoneApp,
+  HangarZoneApprovals,
   type HangarCreateEnvironmentRequest,
 } from "./protocol.ts";
 
@@ -39,7 +42,15 @@ export type HangarOperation =
   | "stopEnvironment"
   | "deleteEnvironment"
   | "connectEnvironment"
-  | "environmentEvents";
+  | "environmentEvents"
+  | "listZones"
+  | "zoneApps"
+  | "releaseZone"
+  | "keepZone"
+  | "extendZone"
+  | "listZoneRequests"
+  | "decideZoneRequest"
+  | "zoneRequestEvents";
 
 export class HangarRequestError extends Schema.TaggedError<HangarRequestError>()(
   "HangarRequestError",
@@ -283,21 +294,28 @@ interface SseState {
   readonly data: ReadonlyArray<string>;
 }
 
+/** One complete server-sent event: its name (`message` when unnamed) and its data lines joined. */
+export interface ServerSentEvent {
+  readonly event: string;
+  readonly data: string;
+}
+
 const SSE_START: SseState = { buffer: "", event: "", data: [] };
 
-/** Feeds one chunk of a `text/event-stream` body; returns complete events' `data` for `status` events. */
+/** Feeds one chunk of a `text/event-stream` body; returns the events it completed. */
 export function feedServerSentEvents(
   state: SseState,
   chunk: string,
-): readonly [SseState, ReadonlyArray<string>] {
+): readonly [SseState, ReadonlyArray<ServerSentEvent>] {
   const lines = (state.buffer + chunk).split(/\r?\n/);
   const buffer = lines.pop() ?? "";
   let event = state.event;
   let data = state.data;
-  const out: Array<string> = [];
+  const out: Array<ServerSentEvent> = [];
   for (const line of lines) {
     if (line === "") {
-      if (data.length > 0 && (event === "" || event === "status")) out.push(data.join("\n"));
+      if (data.length > 0)
+        out.push({ event: event === "" ? "message" : event, data: data.join("\n") });
       event = "";
       data = [];
     } else if (line.startsWith("event:")) {
@@ -309,37 +327,186 @@ export function feedServerSentEvents(
   return [{ buffer, event, data }, out];
 }
 
-const decodeEnvironmentJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HangarEnvironment));
-
-/** Each change to the environment until it is deleted or the stream is interrupted. */
-export const environmentEvents = (access: HangarServerAccess, envId: string) =>
+/** The events of a stream at `path`, each as Hangar sent it, until the stream ends or is interrupted. */
+const serverSentEvents = (access: HangarServerAccess, operation: HangarOperation, path: string) =>
   Stream.unwrap(
     Effect.gen(function* () {
       const http = yield* HttpClient.HttpClient;
       const response = yield* http
         .execute(
-          HttpClientRequest.get(apiUrl(access, environmentPath(envId, "/events"))).pipe(
+          HttpClientRequest.get(apiUrl(access, path)).pipe(
             HttpClientRequest.bearerToken(access.token),
             HttpClientRequest.setHeader("accept", "text/event-stream"),
           ),
         )
-        .pipe(
-          Effect.mapError(
-            (cause) => new HangarRequestError({ operation: "environmentEvents", cause }),
-          ),
-        );
-      if (response.status >= 400) return yield* failFromResponse("environmentEvents", response);
+        .pipe(Effect.mapError((cause) => new HangarRequestError({ operation, cause })));
+      if (response.status >= 400) return yield* failFromResponse(operation, response);
       return response.stream.pipe(
         Stream.decodeText(),
         Stream.mapAccum(() => SSE_START, feedServerSentEvents),
-        Stream.mapEffect((json) => decodeEnvironmentJson(json)),
         Stream.mapError((cause) =>
-          isHangarRequestError(cause)
-            ? cause
-            : new HangarRequestError({ operation: "environmentEvents", cause }),
+          isHangarRequestError(cause) ? cause : new HangarRequestError({ operation, cause }),
         ),
       );
     }),
+  );
+
+const decodeJson = <S extends Schema.Top>(operation: HangarOperation, schema: S) => {
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema));
+  return (json: string) =>
+    decode(json).pipe(Effect.mapError((cause) => new HangarRequestError({ operation, cause })));
+};
+
+const ZoneList = Schema.Struct({ items: Schema.Array(HangarZone) });
+const decodeStatus = decodeJson("environmentEvents", HangarEnvironment);
+const decodeZones = decodeJson("environmentEvents", ZoneList);
+
+/** What an environment's stream reports: the environment itself, or its zones. */
+export type HangarEnvironmentUpdate =
+  | { readonly _tag: "status"; readonly environment: HangarEnvironment }
+  | { readonly _tag: "zones"; readonly zones: ReadonlyArray<HangarZone> };
+
+/**
+ * Each change to the environment, and to its zones and their pending approvals, until it is deleted
+ * or the stream is interrupted. Brokers without zones never send `zones`.
+ */
+export const environmentUpdates = (access: HangarServerAccess, envId: string) =>
+  serverSentEvents(access, "environmentEvents", environmentPath(envId, "/events")).pipe(
+    Stream.filter(
+      (event) => event.event === "status" || event.event === "message" || event.event === "zones",
+    ),
+    Stream.mapEffect((event) =>
+      event.event === "zones"
+        ? Effect.map(decodeZones(event.data), (list): HangarEnvironmentUpdate => ({
+            _tag: "zones",
+            zones: list.items,
+          }))
+        : Effect.map(decodeStatus(event.data), (environment): HangarEnvironmentUpdate => ({
+            _tag: "status",
+            environment,
+          })),
+    ),
+  );
+
+/** Each change to the environment until it is deleted or the stream is interrupted. */
+export const environmentEvents = (access: HangarServerAccess, envId: string) =>
+  environmentUpdates(access, envId).pipe(
+    Stream.filter((update) => update._tag === "status"),
+    Stream.map((update) => update.environment),
+  );
+
+const zonePath = (envId: string, zoneId: string, suffix = "") =>
+  environmentPath(envId, `/zones/${encodeURIComponent(zoneId)}${suffix}`);
+
+export const listZones = Effect.fn("Hangar.listZones")(function* (
+  access: HangarServerAccess,
+  envId: string,
+) {
+  const result = yield* execute(
+    "listZones",
+    authorized(access, HttpClientRequest.get(apiUrl(access, environmentPath(envId, "/zones")))),
+    ZoneList,
+  );
+  return result.items;
+});
+
+export const zoneApps = Effect.fn("Hangar.zoneApps")(function* (
+  access: HangarServerAccess,
+  envId: string,
+  zoneId: string,
+) {
+  const result = yield* execute(
+    "zoneApps",
+    authorized(access, HttpClientRequest.get(apiUrl(access, zonePath(envId, zoneId, "/apps")))),
+    ListOf(HangarZoneApp),
+  );
+  return result.items;
+});
+
+/** Gives the zone back: Hangar removes everything deployed in it, or returns the lease. */
+export const releaseZone = Effect.fn("Hangar.releaseZone")(function* (
+  access: HangarServerAccess,
+  envId: string,
+  zoneId: string,
+) {
+  return yield* execute(
+    "releaseZone",
+    authorized(access, HttpClientRequest.delete(apiUrl(access, zonePath(envId, zoneId)))),
+    HangarZone,
+  );
+});
+
+/** Keeps the zone for `duration` (`4h`) after its environment goes idle, up to its checkpoint. */
+export const keepZone = Effect.fn("Hangar.keepZone")(function* (
+  access: HangarServerAccess,
+  envId: string,
+  zoneId: string,
+  duration: string,
+) {
+  return yield* execute(
+    "keepZone",
+    authorized(
+      access,
+      HttpClientRequest.post(apiUrl(access, zonePath(envId, zoneId, ":touch"))),
+    ).pipe(HttpClientRequest.bodyJsonUnsafe({ for: duration })),
+    HangarZone,
+  );
+});
+
+/** Answers the lifetime checkpoint: granted within policy, otherwise sent to an approver. */
+export const extendZone = Effect.fn("Hangar.extendZone")(function* (
+  access: HangarServerAccess,
+  envId: string,
+  zoneId: string,
+  input: { readonly by: string; readonly reason: string },
+) {
+  return yield* execute(
+    "extendZone",
+    authorized(
+      access,
+      HttpClientRequest.post(apiUrl(access, zonePath(envId, zoneId, ":extend"))),
+    ).pipe(HttpClientRequest.bodyJsonUnsafe(input)),
+    HangarZone,
+  );
+});
+
+export const listZoneRequests = Effect.fn("Hangar.listZoneRequests")(function* (
+  access: HangarServerAccess,
+) {
+  return yield* execute(
+    "listZoneRequests",
+    authorized(access, HttpClientRequest.get(apiUrl(access, "/zone-requests"))),
+    HangarZoneApprovals,
+  );
+});
+
+export const decideZoneRequest = Effect.fn("Hangar.decideZoneRequest")(function* (
+  access: HangarServerAccess,
+  requestId: string,
+  input: { readonly approve: boolean; readonly note?: string },
+) {
+  return yield* execute(
+    "decideZoneRequest",
+    authorized(
+      access,
+      HttpClientRequest.post(
+        apiUrl(
+          access,
+          `/zone-requests/${encodeURIComponent(requestId)}:${input.approve ? "approve" : "deny"}`,
+        ),
+      ),
+    ).pipe(HttpClientRequest.bodyJsonUnsafe(input.note ? { note: input.note } : {})),
+    Schema.Unknown,
+  );
+});
+
+const decodeApprovals = decodeJson("zoneRequestEvents", HangarZoneApprovals);
+
+/** The requests this user may decide, each time the list changes. */
+export const zoneRequestEvents = (access: HangarServerAccess) =>
+  serverSentEvents(access, "zoneRequestEvents", "/zone-requests/events").pipe(
+    Stream.filter((event) => event.event === "approvals"),
+    Stream.mapEffect((event) => decodeApprovals(event.data)),
   );
 
 /** The `t3-server` endpoint of a connect response, which must be a WebSocket with a token. */

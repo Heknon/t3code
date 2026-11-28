@@ -36,6 +36,18 @@ If an environment goes down on its own, for example because it ran out of memory
 
 If Hangar gives up, the thread shows the problem with **Start** to try again and **Open in Hangar** to look at the environment in Hangar's console.
 
+## Zones
+
+An agent in a cloud environment can ask Hangar for a zone: a place of its own to deploy into, test against or debug in, such as a Kubernetes namespace, a Docker network for compose apps, or capacity from a plugin your operator adds, such as VMs or devices. What it may ask for is set by the environment's template and your Hangar operator. Small requests are granted at once; larger ones wait for an approver.
+
+A cloud thread's details list its environment's zones under its instance, with any waiting on an approver or an answer. Select one, or choose **Cloud** from the side panel's **+** menu, to see them in full. Each zone shows what it is, its size, what was deployed in it, and anything it is waiting for: an approver, or an answer at its lifetime checkpoint. **Extend** asks for more time with a reason, **Keep 4 hours** keeps it after the environment goes idle for an unattended run, and **Release** gives it back. Releasing removes exactly what was deployed in it, and nothing else.
+
+A cloud environment also shows how many zones it holds on the **Environments** map.
+
+## Approving zone requests
+
+If your Hangar operator made you an approver, requests past what policy grants on its own show under **Zone approvals** for that Hangar server in **Settings → Connections → Hangar** (on mobile, on the server's page). Each says who asked, why, and what it is past; approve or deny it, with a note if you like. A request on one of your threads' zones can be decided right there in the Cloud tab, and T3 Code tells you when a new request arrives. Unless your operator allows it, you cannot approve your own agent's requests.
+
 ## Good to know
 
 - **Agents need their own sign-in.** The cloud machine runs its own agent CLIs; sign in to a provider there from **Settings → Providers** while connected to it.

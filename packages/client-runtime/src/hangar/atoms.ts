@@ -1,5 +1,10 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import type { HangarProblem } from "@t3tools/hangar/protocol";
+import type {
+  HangarProblem,
+  HangarZone,
+  HangarZoneApp,
+  HangarZoneApprovals,
+} from "@t3tools/hangar/protocol";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -349,6 +354,120 @@ export function createHangarAtoms<R, E>(
     }),
   );
 
+  /** An environment's zones while something shows them, from its event stream. */
+  const zonesAtom = Atom.family((key: string) => {
+    const [serverId = "", envId = ""] = key.split("\u0000");
+    return runtime.atom(
+      Stream.unwrap(Effect.map(Hangar, (hangar) => hangar.followZones(serverId, envId))),
+    );
+  });
+  const zonesValueAtom = Atom.family((key: string) =>
+    Atom.make((get) =>
+      AsyncResult.getOrElse(
+        get(zonesAtom(key)),
+        (): ReadonlyArray<HangarZone> | undefined => undefined,
+      ),
+    ),
+  );
+
+  /**
+   * The zones of the Hangar environment behind a saved connection, with its server and environment:
+   * null when the connection does not go through Hangar, undefined before the first answer.
+   */
+  const connectionZonesAtom = Atom.family((environmentId: string) =>
+    Atom.make((get) => {
+      const gatewayKey = AsyncResult.getOrElse(
+        get(connectionGatewayKeyAtom(environmentId)),
+        () => "",
+      );
+      if (gatewayKey === "") return null;
+      const [serverId = "", envId = ""] = gatewayKey.split("\u0000");
+      const zones = get(zonesValueAtom(gatewayKey));
+      return zones === undefined ? undefined : { serverId, envId, zones };
+    }),
+  );
+
+  const connectionIsHangarAtom = Atom.family((environmentId: string) =>
+    Atom.make(
+      (get) => AsyncResult.getOrElse(get(connectionGatewayKeyAtom(environmentId)), () => "") !== "",
+    ),
+  );
+
+  /** A zone's apps, refreshed every few seconds while shown. */
+  const zoneAppsAtom = Atom.family((key: string) => {
+    const [serverId = "", envId = "", zoneId = ""] = key.split("\u0000");
+    return runtime.atom(
+      Stream.fromEffectSchedule(
+        Effect.flatMap(Hangar, (hangar) => hangar.zoneApps(serverId, envId, zoneId)),
+        LIST_REFRESH,
+      ),
+    );
+  });
+
+  /** The zone requests this user decides on a server, as they change. */
+  const approvalsAtom = Atom.family((serverId: string) =>
+    runtime.atom(Stream.unwrap(Effect.map(Hangar, (hangar) => hangar.zoneApprovals(serverId)))),
+  );
+  const approvalsValueAtom = Atom.family((serverId: string) =>
+    Atom.make((get) =>
+      AsyncResult.getOrElse(
+        get(approvalsAtom(serverId)),
+        (): HangarZoneApprovals | undefined => undefined,
+      ),
+    ),
+  );
+
+  type ZoneTarget = { readonly serverId: string; readonly envId: string; readonly zoneId: string };
+  const zoneKey = (input: ZoneTarget) =>
+    `${environmentKey(input.serverId, input.envId)}\u0000${input.zoneId}`;
+  const releaseZone = createRuntimeCommand(runtime, {
+    label: "hangar:release-zone",
+    concurrency: { mode: "singleFlight", key: zoneKey },
+    execute: (input: ZoneTarget) =>
+      Effect.flatMap(Hangar, (hangar) =>
+        hangar.releaseZone(input.serverId, input.envId, input.zoneId),
+      ),
+  });
+  const keepZone = createRuntimeCommand(runtime, {
+    label: "hangar:keep-zone",
+    concurrency: { mode: "singleFlight", key: zoneKey },
+    execute: (input: ZoneTarget & { readonly duration: string }) =>
+      Effect.flatMap(Hangar, (hangar) =>
+        hangar.keepZone(input.serverId, input.envId, input.zoneId, input.duration),
+      ),
+  });
+  const extendZone = createRuntimeCommand(runtime, {
+    label: "hangar:extend-zone",
+    concurrency: { mode: "singleFlight", key: zoneKey },
+    execute: (input: ZoneTarget & { readonly by: string; readonly reason: string }) =>
+      Effect.flatMap(Hangar, (hangar) =>
+        hangar.extendZone(input.serverId, input.envId, input.zoneId, {
+          by: input.by,
+          reason: input.reason,
+        }),
+      ),
+  });
+  const decideZoneRequest = createRuntimeCommand(runtime, {
+    label: "hangar:decide-zone-request",
+    concurrency: {
+      mode: "singleFlight",
+      key: (input: { readonly serverId: string; readonly requestId: string }) =>
+        `${input.serverId}\u0000${input.requestId}`,
+    },
+    execute: (input: {
+      readonly serverId: string;
+      readonly requestId: string;
+      readonly approve: boolean;
+      readonly note?: string;
+    }) =>
+      Effect.flatMap(Hangar, (hangar) =>
+        hangar.decideZoneRequest(input.serverId, input.requestId, {
+          approve: input.approve,
+          ...(input.note ? { note: input.note } : {}),
+        }),
+      ),
+  });
+
   const statusesValueAtom = Atom.make((get) =>
     AsyncResult.getOrElse(
       get(statusesAtom),
@@ -395,6 +514,22 @@ export function createHangarAtoms<R, E>(
     templatesAtom,
     environmentAtom: (serverId: string, envId: string) =>
       environmentAtom(environmentKey(serverId, envId)),
+    /** An environment's zones (undefined until the first answer), live while shown. */
+    zonesAtom: (serverId: string, envId: string) => zonesValueAtom(environmentKey(serverId, envId)),
+    /** The zones of the Hangar environment behind a T3 environment, for its threads. */
+    connectionZonesAtom: (environmentId: EnvironmentId) => connectionZonesAtom(environmentId),
+    /** Whether a saved connection goes through Hangar; reads no stream. */
+    connectionIsHangarAtom: (environmentId: EnvironmentId) => connectionIsHangarAtom(environmentId),
+    zoneAppsAtom: (
+      input: ZoneTarget,
+    ): Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<HangarZoneApp>, unknown>> =>
+      zoneAppsAtom(zoneKey(input)),
+    /** Zone requests this user decides on the server (undefined until the first answer). */
+    approvalsAtom: (serverId: string) => approvalsValueAtom(serverId),
+    releaseZone,
+    keepZone,
+    extendZone,
+    decideZoneRequest,
     addServer,
     removeServer,
     startEnvironment,
