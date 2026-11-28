@@ -27,7 +27,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { hangarStateTone } from "@t3tools/client-runtime/hangar";
-import { hangarFailureText, useHangarStateLabel } from "./HangarEnvironmentDetails";
+import { hangarFailureText, useHangarStateLabel } from "./hangarText";
 
 const NO_TEMPLATE = "";
 
@@ -46,18 +46,21 @@ export function HangarCloudDialog({
   open,
   onOpenChange,
   serverId: fixedServerId,
+  template: initialTemplate,
   startThread,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly serverId?: string;
+  /** Preselected template; remount the dialog (`key`) to change it. */
+  readonly template?: string;
   readonly startThread: boolean;
 }) {
   const gt = useGT();
   const servers = useAtomValue(hangar.serversValueAtom);
   const [pickedServerId, setPickedServerId] = useState<string | null>(null);
   const serverId = fixedServerId ?? pickedServerId ?? servers[0]?.id ?? null;
-  const [template, setTemplate] = useState(NO_TEMPLATE);
+  const [template, setTemplate] = useState(initialTemplate ?? NO_TEMPLATE);
   const [repoUrl, setRepoUrl] = useState("");
   const [repoRef, setRepoRef] = useState("");
   const [useRepoConfig, setUseRepoConfig] = useState(true);
@@ -98,12 +101,12 @@ export function HangarCloudDialog({
       if (AsyncResult.isSuccess(connected)) {
         setStep({ _tag: "connected", envId, environmentId: connected.value });
       } else {
-        setStep({ _tag: "failed", envId, message: String(hangarFailureText(connected) ?? "") });
+        setStep({ _tag: "failed", envId, message: hangarFailureText(connected) ?? "" });
       }
       return;
     }
     setStep({ _tag: "form" });
-    setError(String(hangarFailureText(result) ?? ""));
+    setError(hangarFailureText(result) ?? "");
   };
 
   return (

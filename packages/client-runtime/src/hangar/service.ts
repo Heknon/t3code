@@ -85,10 +85,16 @@ export class HangarServerNotFoundError extends Schema.TaggedError<HangarServerNo
 
 export class HangarNoT3EndpointError extends Schema.TaggedError<HangarNoT3EndpointError>()(
   "HangarNoT3EndpointError",
-  { envId: Schema.String },
+  {
+    envId: Schema.String,
+    /** The gateway serves it under a path; T3 Code serves from the root of its origin. */
+    routedByPath: Schema.optionalKey(Schema.Boolean),
+  },
 ) {
   override get message(): string {
-    return "This Hangar environment does not run T3 Code. Create it with the t3-server runtime.";
+    return this.routedByPath
+      ? "This Hangar gateway routes environments by path. T3 Code needs host routing: ask your Hangar operator to set gatewayHostSuffix."
+      : "This Hangar environment does not run T3 Code. Create it with the t3-server runtime.";
   }
 }
 
@@ -640,6 +646,9 @@ const make = Effect.gen(function* () {
     if (endpoint === undefined || endpoint.token === undefined) {
       return yield* new HangarNoT3EndpointError({ envId: gateway.envId });
     }
+    if (new URL(endpoint.url).pathname !== "/") {
+      return yield* new HangarNoT3EndpointError({ envId: gateway.envId, routedByPath: true });
+    }
     const now = yield* Clock.currentTimeMillis;
     const expiresAt = endpoint.expiresAt ? Date.parse(endpoint.expiresAt) : Number.NaN;
     // Hangar's tokens last 15 minutes; assume the shortest sensible lifetime if it says nothing.
@@ -930,7 +939,13 @@ const toConnectionError = (error: HangarError): ConnectionAttemptError => {
   if (error._tag === "HangarNoT3EndpointError") {
     return new ConnectionBlockedError({
       reason: "configuration",
-      ...translatableDetail(msg("This Hangar environment does not run T3 Code.")),
+      ...translatableDetail(
+        error.routedByPath
+          ? msg(
+              "This Hangar gateway routes environments by path. T3 Code needs host routing: ask your Hangar operator to set gatewayHostSuffix.",
+            )
+          : msg("This Hangar environment does not run T3 Code."),
+      ),
     });
   }
   if (error.status === 401 || error.status === 403) {

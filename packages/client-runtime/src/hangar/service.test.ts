@@ -70,7 +70,11 @@ describe("hangarEnvironmentStatus", () => {
 });
 
 /** A broker that serves one environment: its current state, then `events` on the event stream. */
-const makeBroker = (initial: HangarEnvironment, events: ReadonlyArray<HangarEnvironment>) => {
+const makeBroker = (
+  initial: HangarEnvironment,
+  events: ReadonlyArray<HangarEnvironment>,
+  endpointUrl = "wss://env-1--t3-server.gw.test",
+) => {
   const calls: Array<string> = [];
   let current = initial;
   const json = (request: Parameters<typeof HttpClientResponse.fromWeb>[0], body: unknown) =>
@@ -97,7 +101,7 @@ const makeBroker = (initial: HangarEnvironment, events: ReadonlyArray<HangarEnvi
             {
               runtime: "t3-server",
               kind: "ws",
-              url: "wss://env-1--t3-server.gw.test",
+              url: endpointUrl,
               token: "g1",
               expiresAt: "2099-01-01T00:00:00.000Z",
             },
@@ -186,6 +190,18 @@ describe("Hangar.wake", () => {
         providerMessage: oom.message,
       });
       expect(starts(broker.calls)).toEqual([]);
+    }).pipe(Effect.provide(broker.layer));
+  });
+});
+
+describe("Hangar.authorizeGateway", () => {
+  it.effect("refuses a gateway that routes by path, which T3 Code cannot serve behind", () => {
+    const broker = makeBroker(environment({}), [], "ws://gw.test/e/env-1/t3-server/");
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      const error = yield* Effect.flip(hangar.authorizeGateway(gateway));
+      expect(error).toMatchObject({ _tag: "HangarNoT3EndpointError", routedByPath: true });
+      expect(error.message).toContain("gatewayHostSuffix");
     }).pipe(Effect.provide(broker.layer));
   });
 });
