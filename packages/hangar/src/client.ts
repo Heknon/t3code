@@ -11,7 +11,9 @@ import {
   HangarConnectResponse,
   HangarEnvironment,
   HangarErrorResponse,
+  HangarCreatedApiToken,
   HangarHelloResponse,
+  HangarLoginResponse,
   HangarTemplate,
   HangarWellKnown,
   type HangarCreateEnvironmentRequest,
@@ -25,6 +27,9 @@ export interface HangarServerAccess {
 
 export type HangarOperation =
   | "discover"
+  | "login"
+  | "createApiToken"
+  | "logout"
   | "hello"
   | "listTemplates"
   | "listEnvironments"
@@ -46,6 +51,8 @@ export class HangarRequestError extends Schema.TaggedError<HangarRequestError>()
     code: Schema.optionalKey(Schema.String),
     /** Hangar's own message, which it writes for people to read. */
     serverMessage: Schema.optionalKey(Schema.String),
+    /** From `Retry-After`, when Hangar is rate limiting (`quota_exceeded`, 429). */
+    retryAfterSeconds: Schema.optionalKey(Schema.Number),
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {
@@ -70,11 +77,15 @@ const failFromResponse = (
     Effect.flatMap((body) => {
       const decoded = body._tag === "Some" ? decodeErrorBody(body.value) : undefined;
       const error = decoded?._tag === "Some" ? decoded.value.error : undefined;
+      const retryAfter = Number(response.headers["retry-after"]);
       return Effect.fail(
         new HangarRequestError({
           operation,
           status: response.status,
           ...(error ? { code: error.code, serverMessage: error.message } : {}),
+          ...(Number.isFinite(retryAfter) && retryAfter > 0
+            ? { retryAfterSeconds: retryAfter }
+            : {}),
         }),
       );
     }),
@@ -114,6 +125,43 @@ export const discover = Effect.fn("Hangar.discover")(function* (url: string) {
     "discover",
     HttpClientRequest.get(`${origin}/.well-known/hangar`).pipe(HttpClientRequest.acceptJson),
     HangarWellKnown,
+  );
+});
+
+/** Signs in with a username and password; the session it returns should only mint an API token. */
+export const login = Effect.fn("Hangar.login")(function* (
+  apiBase: string,
+  credentials: { readonly username: string; readonly password: string },
+) {
+  return yield* execute(
+    "login",
+    HttpClientRequest.post(apiUrl({ apiBase, token: "" }, "/auth/login")).pipe(
+      HttpClientRequest.acceptJson,
+      HttpClientRequest.bodyJsonUnsafe(credentials),
+    ),
+    HangarLoginResponse,
+  );
+});
+
+export const createApiToken = Effect.fn("Hangar.createApiToken")(function* (
+  access: HangarServerAccess,
+  name: string,
+) {
+  return yield* execute(
+    "createApiToken",
+    authorized(access, HttpClientRequest.post(apiUrl(access, "/me/tokens"))).pipe(
+      HttpClientRequest.bodyJsonUnsafe({ name }),
+    ),
+    HangarCreatedApiToken,
+  );
+});
+
+/** Ends the session `access` carries; an API token has nothing to end. */
+export const logout = Effect.fn("Hangar.logout")(function* (access: HangarServerAccess) {
+  yield* execute(
+    "logout",
+    authorized(access, HttpClientRequest.post(apiUrl(access, "/auth/logout"))),
+    Schema.Unknown,
   );
 });
 

@@ -805,6 +805,49 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
+  it.effect("lets serve's headless startup bootstrap a project only when the env asks", () =>
+    Effect.gen(function* () {
+      const { join } = yield* Path.Path;
+      const baseDir = join(NodeOS.tmpdir(), "t3-cli-config-serve-bootstrap-base");
+      const resolve = (env: Record<string, string>) =>
+        resolveServerConfig(
+          {
+            mode: Option.some("web"),
+            port: Option.some(3773),
+            host: Option.none(),
+            baseDir: Option.some(baseDir),
+            cwd: Option.none(),
+            devUrl: Option.none(),
+            noBrowser: Option.none(),
+            bootstrapFd: Option.none(),
+            autoBootstrapProjectFromCwd: Option.none(),
+            logWebSocketEvents: Option.none(),
+            tailscaleServeEnabled: Option.none(),
+            tailscaleServePort: Option.none(),
+            lan: Option.none(),
+          },
+          Option.none(),
+          { startupPresentation: "headless", autoBootstrapProjectFromCwdEnvWhenHeadless: true },
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(ConfigProvider.layer(ConfigProvider.fromEnv({ env })), NetService.layer),
+          ),
+        );
+
+      expect(
+        (yield* resolve({ T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true" }))
+          .autoBootstrapProjectFromCwd,
+      ).toBe(true);
+      expect(
+        (yield* resolve({ T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "false" }))
+          .autoBootstrapProjectFromCwd,
+      ).toBe(false);
+      const unset = yield* resolve({});
+      expect(unset.autoBootstrapProjectFromCwd).toBe(false);
+      expect(unset.noBrowser).toBe(true);
+    }),
+  );
+
   it.effect("keeps whitespace-separated pairs and literal equals signs in OTLP headers", () =>
     Effect.gen(function* () {
       const { join } = yield* Path.Path;

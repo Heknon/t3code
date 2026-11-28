@@ -104,6 +104,11 @@ const ConnectionFailureFields = {
   via: Schema.optionalKey(Schema.Literals(["relay", "direct"])),
   failureCause: Schema.optionalKey(ConnectionFailureCause),
   httpStatus: Schema.optionalKey(Schema.Number),
+  /**
+   * `detail` is the environment's own account of its state ("Waking the environment…"), so it
+   * is shown as the status itself rather than as the reason a connection failed.
+   */
+  stateSentence: Schema.optionalKey(Schema.Literal(true)),
 };
 
 export class ConnectionTransientError extends Schema.TaggedError<ConnectionTransientError>()(

@@ -18,9 +18,27 @@ export const HangarWellKnown = Schema.Struct({
     kind: Schema.Literals(["oidc", "token"]),
     issuer: Schema.optionalKey(Schema.String),
     clientId: Schema.optionalKey(Schema.String),
+    /** `POST /v1/auth/login` takes a username and password (LDAP); older brokers omit it. */
+    password: Schema.optionalKey(Schema.Boolean),
   }),
 });
 export type HangarWellKnown = typeof HangarWellKnown.Type;
+
+/** A console session: short-lived, used here only to mint a personal API token. */
+export const HangarLoginResponse = Schema.Struct({
+  token: Schema.String,
+  expiresAt: Schema.String,
+  user: Schema.Struct({ id: Schema.String, name: Schema.optionalKey(Schema.String) }),
+});
+export type HangarLoginResponse = typeof HangarLoginResponse.Type;
+
+/** A personal API token (`hgr_…`); Hangar returns its value exactly once. */
+export const HangarCreatedApiToken = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  token: Schema.String,
+});
+export type HangarCreatedApiToken = typeof HangarCreatedApiToken.Type;
 
 export const HangarHelloResponse = Schema.Struct({
   protocol: Schema.String,

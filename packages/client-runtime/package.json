@@ -674,6 +674,10 @@
     "./hangar": {
       "types": "./src/hangar/index.ts",
       "default": "./src/hangar/index.ts"
+    },
+    "./hangar/sign-in": {
+      "types": "./src/hangar/signIn.ts",
+      "default": "./src/hangar/signIn.ts"
     }
   },
   "scripts": {

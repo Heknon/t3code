@@ -1,5 +1,5 @@
-import type { EnvironmentId } from "@t3tools/contracts";
-import type { HangarEnvironment } from "@t3tools/hangar/protocol";
+import { EnvironmentId } from "@t3tools/contracts";
+import type { HangarEnvironment, HangarProblem } from "@t3tools/hangar/protocol";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -13,8 +13,10 @@ import type { ConnectionGateway } from "../connection/catalog.ts";
 import * as Option from "effect/Option";
 import { createAtomCommandScheduler, createRuntimeCommand } from "../state/runtime.ts";
 import {
+  type AddHangarServerInput,
   connectEnvironment,
   type CreateHangarEnvironmentInput,
+  type HangarInterruptedRun,
   waitUntilReady,
   Hangar,
   hangarEnvironmentKey,
@@ -35,6 +37,48 @@ const connectionGateway = Effect.fn("Hangar.connectionGateway")(function* (
   const entry = (yield* SubscriptionRef.get(registry.entries)).get(environmentId);
   const profile = entry === undefined ? undefined : Option.getOrUndefined(entry.profile);
   return profile?._tag === "BearerConnectionProfile" ? profile.gateway : undefined;
+});
+
+/** The saved connection that goes through this Hangar environment's gateway, if one does. */
+const gatewayConnection = Effect.fn("Hangar.gatewayConnection")(function* (
+  gateway: ConnectionGateway,
+) {
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  for (const entry of (yield* SubscriptionRef.get(registry.entries)).values()) {
+    const profile = Option.getOrUndefined(entry.profile);
+    if (
+      profile?._tag === "BearerConnectionProfile" &&
+      profile.gateway?.serverId === gateway.serverId &&
+      profile.gateway.envId === gateway.envId
+    ) {
+      return entry.target.environmentId;
+    }
+  }
+  return undefined;
+});
+
+/** Wakes a connection's environment and waits for the connection's next settled attempt. */
+const wakeConnection = Effect.fn("Hangar.wakeConnection")(function* (
+  environmentId: EnvironmentId,
+  gateway: ConnectionGateway,
+  explicit: boolean,
+) {
+  const hangar = yield* Hangar;
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  yield* hangar.wake(gateway, { explicit });
+  // The settled environment also reconnects on its own; retrying here as well gives this
+  // command a fresh attempt to wait for, whatever the other one already did.
+  const before = (yield* registry.state(environmentId)).lastFailure;
+  yield* registry.retryNow(environmentId);
+  const settled = yield* registry.stateChanges(environmentId).pipe(
+    Stream.filter(
+      (state) =>
+        state.phase === "connected" || (state.phase === "blocked" && state.lastFailure !== before),
+    ),
+    Stream.runHead,
+  );
+  const failure = Option.getOrUndefined(settled)?.lastFailure;
+  if (failure) return yield* failure;
 });
 
 export function createHangarAtoms<R, E>(
@@ -79,10 +123,16 @@ export function createHangarAtoms<R, E>(
     );
   });
 
+  /** What the server at a URL offers for signing in. */
+  const discoverServer = createRuntimeCommand(runtime, {
+    label: "hangar:discover-server",
+    concurrency: { mode: "latest", key: () => "discover" },
+    execute: (url: string) => Effect.flatMap(Hangar, (hangar) => hangar.discoverServer(url)),
+  });
   const addServer = createRuntimeCommand(runtime, {
     label: "hangar:add-server",
     scheduler,
-    execute: (input: { readonly url: string; readonly token: string }) =>
+    execute: (input: AddHangarServerInput) =>
       Effect.flatMap(Hangar, (hangar) => hangar.addServer(input)),
   });
   const removeServer = createRuntimeCommand(runtime, {
@@ -93,10 +143,27 @@ export function createHangarAtoms<R, E>(
   });
 
   type Lifecycle = { readonly serverId: string; readonly envId: string };
+  /**
+   * The person's Start. An environment added to T3 Code wakes through its connection, which
+   * reconnects once it is up; any other only starts.
+   */
   const startEnvironment = createRuntimeCommand(runtime, {
     label: "hangar:start-environment",
-    execute: (input: Lifecycle) =>
-      Effect.flatMap(Hangar, (hangar) => hangar.startEnvironment(input.serverId, input.envId)),
+    concurrency: {
+      mode: "singleFlight",
+      key: (input: Lifecycle) => environmentKey(input.serverId, input.envId),
+    },
+    execute: Effect.fn("Hangar.startFromList")(function* (input: Lifecycle) {
+      const gateway: ConnectionGateway = {
+        kind: "hangar",
+        serverId: input.serverId,
+        envId: input.envId,
+      };
+      const environmentId = yield* gatewayConnection(gateway);
+      if (environmentId !== undefined) return yield* wakeConnection(environmentId, gateway, true);
+      const hangar = yield* Hangar;
+      yield* hangar.startEnvironment(input.serverId, input.envId);
+    }),
   });
   const stopEnvironment = createRuntimeCommand(runtime, {
     label: "hangar:stop-environment",
@@ -166,36 +233,99 @@ export function createHangarAtoms<R, E>(
       key: (input: { readonly environmentId: EnvironmentId; readonly explicit?: boolean }) =>
         input.environmentId,
     },
-    execute: Effect.fn("Hangar.wakeConnection")(function* (input: {
+    execute: Effect.fn("Hangar.wakeEnvironment")(function* (input: {
       readonly environmentId: EnvironmentId;
       readonly explicit?: boolean;
     }) {
       const gateway = yield* connectionGateway(input.environmentId);
       if (gateway === undefined) return;
-      const hangar = yield* Hangar;
-      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-      yield* hangar.wake(gateway, { explicit: input.explicit === true });
-      // The settled environment also reconnects on its own; retrying here as well gives this
-      // command a fresh attempt to wait for, whatever the other one already did.
-      const before = (yield* registry.state(input.environmentId)).lastFailure;
-      yield* registry.retryNow(input.environmentId);
-      const settled = yield* registry.stateChanges(input.environmentId).pipe(
-        Stream.filter(
-          (state) =>
-            state.phase === "connected" ||
-            (state.phase === "blocked" && state.lastFailure !== before),
-        ),
-        Stream.runHead,
-      );
-      const failure = Option.getOrUndefined(settled)?.lastFailure;
-      if (failure) return yield* failure;
+      yield* wakeConnection(input.environmentId, gateway, input.explicit === true);
     }),
   });
+
+  /**
+   * Why Hangar's environment cut a turn short, for a run that ended interrupted without anyone
+   * stopping it. Keyed by environment id, run id and the run's start and end times.
+   */
+  const interruptionReasonAtom = Atom.family((key: string) => {
+    const [environmentId = "", runId = "", startedAtMs = "0", completedAtMs = "0"] =
+      key.split("\u0000");
+    const run: HangarInterruptedRun = {
+      runId,
+      startedAtMs: Number(startedAtMs),
+      completedAtMs: Number(completedAtMs),
+    };
+    return runtime.atom(
+      Effect.gen(function* () {
+        const gateway = yield* connectionGateway(EnvironmentId.make(environmentId));
+        if (gateway === undefined) return undefined;
+        return yield* Effect.flatMap(Hangar, (hangar) => hangar.interruptionReason(gateway, run));
+      }),
+    );
+  });
+  const interruptionReasonValueAtom = Atom.family((key: string) =>
+    Atom.make((get) =>
+      AsyncResult.getOrElse(
+        get(interruptionReasonAtom(key)),
+        (): HangarProblem | undefined => undefined,
+      ),
+    ),
+  );
+
+  /** The Hangar environment key behind a saved connection, or "" when it does not use Hangar. */
+  const connectionGatewayKeyAtom = Atom.family((environmentId: string) =>
+    runtime.atom(
+      Stream.unwrap(
+        Effect.map(EnvironmentRegistry.EnvironmentRegistry, (registry) =>
+          SubscriptionRef.changes(registry.entries).pipe(
+            Stream.map((entries) => {
+              const entry = entries.get(EnvironmentId.make(environmentId));
+              const profile =
+                entry === undefined ? undefined : Option.getOrUndefined(entry.profile);
+              const gateway =
+                profile?._tag === "BearerConnectionProfile" ? profile.gateway : undefined;
+              return gateway === undefined ? "" : environmentKey(gateway.serverId, gateway.envId);
+            }),
+            Stream.changes,
+          ),
+        ),
+      ),
+      { initialValue: "" },
+    ),
+  );
+  /** Why the Hangar environment behind a saved connection is not up, by its T3 environment id. */
+  const connectionStatusAtom = Atom.family((environmentId: string) =>
+    Atom.make((get) => {
+      const gatewayKey = AsyncResult.getOrElse(
+        get(connectionGatewayKeyAtom(environmentId)),
+        () => "",
+      );
+      return gatewayKey === "" ? undefined : get(statusAtom(gatewayKey));
+    }),
+  );
+
+  const statusesValueAtom = Atom.make((get) =>
+    AsyncResult.getOrElse(
+      get(statusesAtom),
+      () => new Map() as ReadonlyMap<string, HangarEnvironmentStatus>,
+    ),
+  ).pipe(Atom.withLabel("hangar-statuses"));
 
   return {
     connectWhenReady,
     statusAtom: (gateway: ConnectionGateway) =>
       statusAtom(environmentKey(gateway.serverId, gateway.envId)),
+    /** Every status by `hangarEnvironmentKey`, for lists that show many environments. */
+    statusesValueAtom,
+    connectionStatusAtom: (environmentId: EnvironmentId) => connectionStatusAtom(environmentId),
+    interruptionReasonAtom: (
+      environmentId: EnvironmentId,
+      run: { readonly runId: string; readonly startedAtMs: number; readonly completedAtMs: number },
+    ) =>
+      interruptionReasonValueAtom(
+        [environmentId, run.runId, run.startedAtMs, run.completedAtMs].join("\u0000"),
+      ),
+    discoverServer,
     wake,
     serversValueAtom,
     environmentsAtom,

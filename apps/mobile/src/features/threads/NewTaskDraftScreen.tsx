@@ -1,4 +1,8 @@
 import { T, useGT, useMessages, Var } from "gt-react-native";
+import {
+  useHangarConnectionStatus,
+  useWakeHangarOnOpen,
+} from "../hangar/useHangarConnectionStatus";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
@@ -200,6 +204,12 @@ export function NewTaskDraftScreen(props: {
   })();
   const { onReconnectEnvironment } = useRemoteConnections();
   const environmentRuntime = useRemoteEnvironmentRuntime(selectedProject?.environmentId ?? null);
+  const hangarStatus = useHangarConnectionStatus(
+    selectedProject?.environmentId ?? null,
+    environmentRuntime?.connectionState === "connected",
+  );
+  // Choosing a project on a stopped Hangar environment wakes it, as opening a thread does.
+  useWakeHangarOnOpen(selectedProject?.environmentId ?? null, hangarStatus);
   const connectionState = environmentRuntime?.connectionState ?? "offline";
   const selectedEnvironmentServerConfig = useEnvironmentServerConfig(
     selectedProject?.environmentId ?? null,

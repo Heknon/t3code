@@ -1,12 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
-import { hangarStateTone } from "@t3tools/client-runtime/hangar";
-import type { Hangar } from "@t3tools/client-runtime/hangar";
+import { Hangar, hangarStateTone } from "@t3tools/client-runtime/hangar";
 import type { HangarEnvironment } from "@t3tools/hangar/protocol";
+import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { CloudIcon } from "lucide-react";
 import { useState } from "react";
 
+import { currentClientMetadata } from "~/connection/platform";
 import { hangar } from "~/hangar/state";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { requestConfirmDialog } from "~/confirmDialog";
@@ -15,7 +16,9 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { HangarCloudDialog } from "../hangar/HangarCloudDialog";
+import { hangarStatusSentence } from "../hangar/HangarConnectionBanner";
 import { HangarEnvironmentDetails, useHangarStateLabel } from "../hangar/HangarEnvironmentDetails";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -26,31 +29,59 @@ const failureMessage = (result: { readonly _tag: string; readonly cause?: unknow
 
 export function HangarSettings() {
   const gt = useGT();
+  const messages = useMessages();
   const servers = useAtomValue(hangar.serversValueAtom);
   const [url, setUrl] = useState("");
+  // What the server at `url` offers, once it has said; `null` until then.
+  const [signIn, setSignIn] = useState<{ readonly url: string; readonly password: boolean } | null>(
+    null,
+  );
+  const [pickedMethod, setPickedMethod] = useState<Hangar.HangarSignInMethod | null>(null);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const discover = useAtomCommand(hangar.discoverServer, { reportFailure: false });
   const addServer = useAtomCommand(hangar.addServer, {
     label: "add Hangar server",
-    // The input holds the API token; keep it out of the console.
+    // The inputs hold a password or an API token; keep them out of the console.
     reportFailure: false,
     reportDefect: false,
   });
 
+  const offersPassword = signIn?.url === url.trim() ? signIn.password : null;
+  const method = Hangar.hangarSignInMethod(offersPassword, pickedMethod);
+  const input = Hangar.hangarAddServerInput(
+    { url, method, username, password, token },
+    Hangar.hangarDeviceTokenName(currentClientMetadata()),
+  );
+
+  const discoverUrl = async () => {
+    const typed = url.trim();
+    if (typed === "" || signIn?.url === typed) return;
+    const result = await discover(typed);
+    if (AsyncResult.isSuccess(result)) setSignIn({ url: typed, password: result.value.password });
+  };
+
   const submit = async () => {
-    if (busy || url.trim() === "" || token.trim() === "") return;
+    if (busy || input === null) return;
     setBusy(true);
-    const result = await addServer({ url, token });
+    const result = await addServer(input);
     setBusy(false);
     if (AsyncResult.isSuccess(result)) {
       setUrl("");
+      setUsername("");
+      setPassword("");
       setToken("");
+      setSignIn(null);
       return;
     }
     toastManager.add({
       type: "error",
       title: gt("Could not add the Hangar server"),
-      description: failureMessage(result) ?? undefined,
+      description: AsyncResult.isFailure(result)
+        ? Hangar.hangarAddServerErrorText(Cause.squash(result.cause), messages)
+        : undefined,
     });
   };
 
@@ -63,9 +94,24 @@ export function HangarSettings() {
         title={gt("Add a Hangar server")}
         description={
           <T>
-            Hangar runs cloud environments for T3 Code. Enter its URL and an API token from your
-            Hangar operator.
+            Hangar runs cloud environments for T3 Code. Enter its URL, then sign in or paste an API
+            token from your Hangar operator.
           </T>
+        }
+        control={
+          offersPassword === false ? null : (
+            <ToggleGroup
+              aria-label={gt("How to sign in to Hangar")}
+              value={[method]}
+              onValueChange={(next) => {
+                const value = next[0];
+                if (value === "password" || value === "token") setPickedMethod(value);
+              }}
+            >
+              <Toggle value="password">{gt("Password", { $context: "sign-in method" })}</Toggle>
+              <Toggle value="token">{gt("API token", { $context: "sign-in method" })}</Toggle>
+            </ToggleGroup>
+          )
         }
       >
         <form
@@ -80,20 +126,53 @@ export function HangarSettings() {
             placeholder="https://hangar.example.com"
             value={url}
             onChange={(event) => setUrl(event.currentTarget.value)}
+            onBlur={() => void discoverUrl()}
           />
-          <Input
-            aria-label={gt("Hangar API token")}
-            placeholder={gt("API token")}
-            type="password"
-            autoComplete="off"
-            value={token}
-            onChange={(event) => setToken(event.currentTarget.value)}
-          />
-          <Button type="submit" disabled={busy || url.trim() === "" || token.trim() === ""}>
+          {method === "token" ? (
+            <Input
+              aria-label={gt("Hangar API token")}
+              placeholder={gt("API token")}
+              type="password"
+              autoComplete="off"
+              value={token}
+              onChange={(event) => setToken(event.currentTarget.value)}
+            />
+          ) : (
+            <>
+              <Input
+                aria-label={gt("Hangar username")}
+                placeholder={gt("Username")}
+                autoComplete="username"
+                value={username}
+                onChange={(event) => setUsername(event.currentTarget.value)}
+              />
+              <Input
+                aria-label={gt("Hangar password")}
+                placeholder={gt("Password")}
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(event) => setPassword(event.currentTarget.value)}
+              />
+            </>
+          )}
+          <Button type="submit" disabled={busy || input === null}>
             {busy ? <Spinner /> : null}
-            <T>Add</T>
+            {method === "token" ? <T>Add</T> : <T>Sign in</T>}
           </Button>
         </form>
+        {offersPassword === false ? (
+          <p className="mt-1 text-muted-foreground text-xs">
+            <T>This Hangar server signs in with API tokens only.</T>
+          </p>
+        ) : method === "password" ? (
+          <p className="mt-1 text-muted-foreground text-xs">
+            <T>
+              T3 Code keeps an API token for this device, never your password. You can revoke it in
+              Hangar.
+            </T>
+          </p>
+        ) : null}
       </SettingsRow>
     </SettingsSection>
   );
@@ -182,6 +261,10 @@ function HangarEnvironmentRow({
   readonly onToggle: () => void;
 }) {
   const stateLabel = useHangarStateLabel();
+  const messages = useMessages();
+  const status = useAtomValue(
+    hangar.statusAtom({ kind: "hangar", serverId, envId: environment.envId }),
+  );
   return (
     <SettingsRow
       title={
@@ -189,6 +272,9 @@ function HangarEnvironmentRow({
           {environment.template ? `${environment.template} · ` : ""}
           {environment.envId}
         </button>
+      }
+      description={
+        status ? hangarStatusSentence(status, messages) : (environment.problem?.message ?? null)
       }
       status={
         <Badge variant={hangarStateTone(environment.state)} size="sm">

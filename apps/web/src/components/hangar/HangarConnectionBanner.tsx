@@ -2,7 +2,8 @@ import { useAtomValue } from "@effect/atom-react";
 import type { ConnectionGateway } from "@t3tools/client-runtime/connection";
 import { resolveMarkedText } from "@t3tools/client-runtime/errors";
 import { Hangar } from "@t3tools/client-runtime/hangar";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
+import type { HangarProblem } from "@t3tools/hangar/protocol";
 import { T, useGT, useMessages } from "gt-react";
 import { CloudOffIcon, ExternalLinkIcon } from "lucide-react";
 import * as Option from "effect/Option";
@@ -18,6 +19,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Spinner } from "../ui/spinner";
 
 const NO_GATEWAY: ConnectionGateway = { kind: "hangar", serverId: "", envId: "" };
+const NO_ENVIRONMENT = EnvironmentId.make("none");
 
 /** The Hangar environment behind a saved connection, when it goes through Hangar's gateway. */
 function hangarGatewayOf(
@@ -34,6 +36,37 @@ export function useHangarConnectionStatus(
 ): Hangar.HangarEnvironmentStatus | undefined {
   const status = useAtomValue(hangar.statusAtom(hangarGatewayOf(environment) ?? NO_GATEWAY));
   return environment === null || environment.connection.phase === "connected" ? undefined : status;
+}
+
+const NO_RUN = { runId: "", startedAtMs: 0, completedAtMs: 0 } as const;
+
+/**
+ * Hangar's reason for a turn that ended interrupted without anyone stopping it, such as the
+ * environment running out of memory, while Hangar's memory of it is fresh.
+ */
+export function useHangarInterruptionReason(
+  environmentId: EnvironmentId | null,
+  run: {
+    readonly runId: string;
+    readonly startedAtMs: number;
+    readonly completedAtMs: number;
+  } | null,
+): HangarProblem | undefined {
+  return useAtomValue(
+    hangar.interruptionReasonAtom(
+      environmentId ?? NO_ENVIRONMENT,
+      environmentId === null || run === null ? NO_RUN : run,
+    ),
+  );
+}
+
+/** The Hangar state sentence ("Waking the environment… (bootstrapping)") in the active language. */
+export function hangarStatusSentence(
+  status: Hangar.HangarEnvironmentStatus,
+  resolve: ReturnType<typeof useMessages>,
+): string {
+  const text = Hangar.hangarStatusText(status);
+  return text.i18nMessage ? resolveMarkedText(text.i18nMessage, resolve) : text.detail;
 }
 
 /** Whether a message sent now can wait for the environment, because it is coming back. */
@@ -120,10 +153,7 @@ export function useHangarComposerBanner(
   const environmentId = environment.environmentId;
   // A failed start shows in this banner through the status.
   const start = (explicit: boolean) => void wake({ environmentId, explicit });
-  const text = Hangar.hangarStatusText(status);
-  const description = text.i18nMessage
-    ? resolveMarkedText(text.i18nMessage, messages)
-    : text.detail;
+  const description = hangarStatusSentence(status, messages);
   const openInHangar = consoleUrl(
     servers.find((server) => server.id === gateway.serverId)?.apiBase,
     gateway.envId,

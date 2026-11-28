@@ -9,6 +9,7 @@ import {
 } from "./catalog.ts";
 import {
   BearerConnectionTarget,
+  ConnectionBlockedError,
   ConnectionTransientError,
   RelayConnectionTarget,
   type SupervisorConnectionState,
@@ -201,5 +202,27 @@ describe("connection presentation", () => {
       error: null,
       traceId: null,
     });
+  });
+
+  it("shows an environment's own state sentence as the status, not as a failure reason", () => {
+    const blocked = presentConnectionState(
+      supervisorState({
+        phase: "blocked",
+        lastFailure: new ConnectionBlockedError({
+          reason: "configuration",
+          stateSentence: true,
+          detail: "Waking the environment… (bootstrapping)",
+        }),
+      }),
+    );
+    expect(connectionStatusText(blocked)).toBe("Waking the environment… (bootstrapping)");
+    expect(connectionStatusTitle(blocked)).toBe("Waking the environment… (bootstrapping)");
+    const plain = presentConnectionState(
+      supervisorState({
+        phase: "blocked",
+        lastFailure: new ConnectionBlockedError({ reason: "configuration", detail: "Bad URL." }),
+      }),
+    );
+    expect(connectionStatusText(plain)).toBe("Connection failed. Reason: Bad URL.");
   });
 });

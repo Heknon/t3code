@@ -97,6 +97,7 @@ import {
   deriveProviderExtensionStatuses,
   deriveReportedModelSelection,
   deriveResumableRunId,
+  deriveUnstoppedInterruptedRun,
   formatModelSelectionEffort,
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
@@ -420,6 +421,7 @@ import {
 import {
   hangarStatusQueuesSends,
   useHangarConnectionStatus,
+  useHangarInterruptionReason,
   useWakeHangarOnOpen,
 } from "./hangar/HangarConnectionBanner";
 import { useDraftHeroLayoutTransition } from "./chat/useDraftHeroLayoutTransition";
@@ -1306,6 +1308,12 @@ export default function ChatView(props: ChatViewProps) {
   const hangarStatus = useHangarConnectionStatus(activeEnvironment);
   useWakeHangarOnOpen(activeEnvironment?.environmentId ?? null, hangarStatus);
   const hangarQueuesSends = hangarStatusQueuesSends(hangarStatus);
+  const unstoppedInterruptedRun =
+    serverProjection === null ? null : deriveUnstoppedInterruptedRun(serverProjection);
+  const hangarInterruptionReason = useHangarInterruptionReason(
+    activeEnvironment?.environmentId ?? null,
+    unstoppedInterruptedRun,
+  );
   const activeEnvironmentUnavailableState = (() => {
     if (!activeEnvironmentUnavailable || !activeEnvironmentUnavailableLabel || !activeEnvironment) {
       return null;
@@ -3734,6 +3742,10 @@ export default function ChatView(props: ChatViewProps) {
                   runs={serverProjection?.runs ?? []}
                   latestRun={activeActivityRun}
                   usageLimitRunId={usageLimitRunId}
+                  interruptedRunId={
+                    hangarInterruptionReason ? (unstoppedInterruptedRun?.runId ?? null) : null
+                  }
+                  interruptionReason={hangarInterruptionReason?.message ?? null}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
                   detailBehindShell={isDetailBehindShell(
                     activeLatestRun,

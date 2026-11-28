@@ -122,6 +122,12 @@ import {
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
+import { hangarStatusSentence } from "../hangar/hangarPresentation";
+import {
+  useHangarConnectionStatus,
+  useStartHangarEnvironment,
+  useWakeHangarOnOpen,
+} from "../hangar/useHangarConnectionStatus";
 import { resumeThread } from "./resume-thread";
 import {
   useAndroidWorkspaceBack,
@@ -530,6 +536,12 @@ function ThreadRouteContent(
   const routeConnectionError = routeEnvironmentRuntime
     ? runtimeConnectionErrorText(routeEnvironmentRuntime, m)
     : null;
+  const hangarStatus = useHangarConnectionStatus(
+    environmentId,
+    routeConnectionState === "connected",
+  );
+  useWakeHangarOnOpen(environmentId, hangarStatus);
+  const startHangarEnvironment = useStartHangarEnvironment();
   const selectedThreadWithDraftSettings = selectedThread
     ? {
         ...selectedThread,
@@ -581,6 +593,11 @@ function ThreadRouteContent(
   const selectedThreadDetailWorktreePath = selectedThreadDetail?.thread.worktreePath ?? null;
   const handleReconnectEnvironment = () => {
     if (!environmentId) {
+      return;
+    }
+    // Hangar's own state decides: a stopped or failed environment starts, others reconnect.
+    if (hangarStatus?._tag === "stopped" || hangarStatus?._tag === "failed") {
+      startHangarEnvironment(environmentId, hangarStatus);
       return;
     }
     onReconnectEnvironment(environmentId);
@@ -1072,6 +1089,7 @@ function ThreadRouteContent(
           m,
         )}
         connectionError={routeConnectionError}
+        environmentStatusSentence={hangarStatus ? hangarStatusSentence(hangarStatus, m) : null}
         environmentLabel={selectedEnvironmentConnection?.environmentLabel ?? null}
         feedbackSubmissions={composer.feedbackSubmissions}
         onDismissFeedback={composer.dismissFeedback}

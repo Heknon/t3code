@@ -75,6 +75,8 @@ function locate(input: ConnectionDiagnosisInput): Located | null {
   if (failure?.reason === "session-pending") {
     return { hop: "device", cause: "session_pending" };
   }
+  // The environment said what state it is in (stopped, waking); no part of the path failed.
+  if (failure?.stateSentence === true) return null;
   if (failure?.hop !== undefined) {
     return { hop: failure.hop, cause: failure.failureCause ?? null };
   }

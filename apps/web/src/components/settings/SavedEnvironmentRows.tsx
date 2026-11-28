@@ -29,6 +29,7 @@ import { m, type MessageResolver } from "../../i18n/messages";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { SettingsRow } from "./settingsLayout";
+import { hangarStatusSentence, useHangarConnectionStatus } from "../hangar/HangarConnectionBanner";
 import { useSearchableSetting } from "./settingsSearch";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { EnvironmentRoutesList } from "./EnvironmentRoutesList";
@@ -94,6 +95,13 @@ export function savedBackendStatus(
     return { text: resolve(msg("Off", { $context: "environment switched off" })), tone: "muted" };
   const { connection } = environment;
   const error = connectionErrorText(connection, resolve);
+  if (
+    error !== null &&
+    connection.stateSentence === true &&
+    (connection.phase === "reconnecting" || connection.phase === "error")
+  ) {
+    return { text: error, tone: "muted" };
+  }
   switch (connection.phase) {
     case "connected":
       return { text: resolve(msg("Connected")), tone: "muted" };
@@ -193,7 +201,14 @@ export function SavedBackendListRow({
   const serverUpdateState = useAtomValue(serverEnvironment.updateStateAtom(environmentId));
   const resumingServerUpdate =
     serverUpdateState.status === "running" && serverUpdateState.stage === "resuming";
-  const status = savedBackendStatus(environment, messages);
+  const hangarStatus = useHangarConnectionStatus(environment);
+  // Hangar's live state says more than the last connection attempt did.
+  const status = hangarStatus
+    ? {
+        text: hangarStatusSentence(hangarStatus, messages),
+        tone: hangarStatus._tag === "failed" ? ("error" as const) : ("muted" as const),
+      }
+    : savedBackendStatus(environment, messages);
   const serverVersion = environment.serverConfig?.environment.serverVersion ?? null;
   // Discovery empties its map on every refresh, so hold the last descriptor
   // seen or the glyph would blink back to the generic one each time.

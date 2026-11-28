@@ -270,6 +270,9 @@ interface MessagesTimelineProps {
   timelineEntries: ReadonlyArray<TimelineEntry>;
   latestRun: TimelineLatestRun | null;
   usageLimitRunId?: RunId | null;
+  /** A run its environment cut short without anyone stopping it, and why (from Hangar). */
+  interruptedRunId?: RunId | null;
+  interruptionReason?: string | null;
   /** The run the screen reader announcer follows; see announcedRun. */
   announcedRun?: { readonly runId: RunId; readonly status: TimelineLatestRun["status"] } | null;
   /** See isDetailBehindShell. */
@@ -397,6 +400,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   findNavigationId = 0,
   latestRun,
   usageLimitRunId = null,
+  interruptedRunId = null,
+  interruptionReason = null,
   announcedRun = null,
   detailBehindShell = false,
   runningRunId = null,
@@ -766,6 +771,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     pendingApprovalRequestIds,
     latestRun,
     usageLimitRunId,
+    interruptedRunId,
+    interruptionReason,
     runningRunId,
     expandedRunIds: visibleExpandedRunIds,
     expandedAttemptIds: visibleExpandedAttemptIds,

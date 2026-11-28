@@ -1,4 +1,5 @@
 import { Connection } from "@t3tools/client-runtime/connection";
+import { Hangar } from "@t3tools/client-runtime/hangar";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { PullRequestDiffLoader } from "@t3tools/client-runtime/state/pull-requests";
 import {
@@ -12,12 +13,16 @@ import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
+import * as HangarPlatform from "../hangar/platform";
 import * as BackgroundActivity from "./background-activity";
 import * as ConnectionPlatform from "./platform";
 
 declare const module: { readonly hot?: FoundationHotModule } | undefined;
 
 const layerProvidedConnectionPlatform = ConnectionPlatform.layer.pipe(Layer.provide(Runtime.layer));
+const layerProvidedHangar = HangarPlatform.layer.pipe(
+  Layer.provide(Layer.mergeAll(Runtime.layer, layerProvidedConnectionPlatform)),
+);
 
 const layerSnapshotLoader = Layer.mergeAll(
   PullRequestDiffLoader.layer,
@@ -31,6 +36,7 @@ type ConnectionLayerSource =
   | typeof layerSnapshotLoader
   | typeof Runtime.layer
   | typeof ConnectionPlatform.layer
+  | typeof HangarPlatform.layer
   | typeof BackgroundActivity.layerObserver
   | typeof BackgroundActivity.layerReporter;
 
@@ -52,14 +58,16 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
     Layer.mergeAll(
       Runtime.layer,
       layerProvidedConnectionPlatform,
+      layerProvidedHangar,
       BackgroundActivity.layerObserver,
     ),
   ),
 );
 
-const layerConnection = BackgroundActivity.layerReporter.pipe(
-  Layer.provideMerge(layerProvidedClientConnection),
-);
+const layerConnection = Layer.merge(
+  BackgroundActivity.layerReporter,
+  Hangar.layerReconnectWhenSettled,
+).pipe(Layer.provideMerge(layerProvidedClientConnection));
 
 export const connectionAtomRuntime: Atom.AtomRuntime<
   Layer.Success<ConnectionLayerSource>,

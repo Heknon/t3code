@@ -28,6 +28,8 @@ export interface EnvironmentConnectionPresentation {
    * says where to approve it and shows the code, and is not a failure.
    */
   readonly awaitingApproval?: true;
+  /** `error` describes the environment's state, not a failure; it is the status on its own. */
+  readonly stateSentence?: true;
 }
 
 /**
@@ -47,11 +49,12 @@ export interface EnvironmentPresentation {
 
 function failureError(
   failure: SupervisorConnectionState["lastFailure"],
-): Pick<EnvironmentConnectionPresentation, "error" | "i18nError" | "traceId"> {
+): Pick<EnvironmentConnectionPresentation, "error" | "i18nError" | "traceId" | "stateSentence"> {
   return {
     error: failure?.message ?? null,
     ...(failure?.i18nMessage !== undefined ? { i18nError: failure.i18nMessage } : {}),
     traceId: failure?.traceId ?? null,
+    ...(failure?.stateSentence === true ? { stateSentence: true } : {}),
   };
 }
 
@@ -109,6 +112,13 @@ export function connectionStatusText(
   resolve: MFunctionType = mFallback,
 ): string {
   const error = connectionErrorText(connection, resolve);
+  if (
+    error !== null &&
+    connection.stateSentence === true &&
+    (connection.phase === "reconnecting" || connection.phase === "error")
+  ) {
+    return error;
+  }
   switch (connection.phase) {
     case "available":
       return resolve(msg("Available", { $context: "connection status" }));
@@ -140,6 +150,9 @@ export function connectionStatusTitle(
 ): string {
   if (connection.awaitingApproval) {
     return resolve(msg("Waiting for approval"));
+  }
+  if (connection.stateSentence === true && connection.error) {
+    return connectionStatusText(connection, resolve);
   }
   if (connection.phase === "reconnecting" && connection.error) {
     return resolve(msg("Failed to connect. Reconnecting..."));

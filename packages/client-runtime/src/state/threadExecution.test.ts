@@ -31,6 +31,7 @@ import {
   deriveRunlessWorkStartedAt,
   deriveThreadActivityRun,
   deriveThreadRuntime,
+  deriveUnstoppedInterruptedRun,
   formatModelSelectionEffort,
   formatSubagentEffort,
   isBackgroundWorkStopPending,
@@ -270,6 +271,29 @@ describe("thread execution presentation", () => {
       ],
     } as unknown as typeof v2Projection;
     expect(deriveResumableRunId(projection, null)).toBe(resumes ? stopped.id : null);
+  });
+
+  it("finds a run that ended interrupted without a Stop, through its restart continuation", () => {
+    const completedAt = DateTime.makeUnsafe("2026-07-28T10:05:00.000Z");
+    const lost = { ...run("lost", 1, "interrupted"), completedAt };
+    const expected = {
+      runId: lost.id,
+      startedAtMs: DateTime.toEpochMillis(now),
+      completedAtMs: DateTime.toEpochMillis(completedAt),
+    };
+    const continued = { ...run("continued", 2, "completed"), restartContinuationOfRunId: lost.id };
+    expect(deriveUnstoppedInterruptedRun({ runs: [lost], turnItems: [] })).toEqual(expected);
+    expect(deriveUnstoppedInterruptedRun({ runs: [lost, continued], turnItems: [] })).toEqual(
+      expected,
+    );
+    const stopItem = {
+      runId: lost.id,
+      type: "run_interrupt_request",
+    } as unknown as (typeof v2Projection.turnItems)[number];
+    expect(deriveUnstoppedInterruptedRun({ runs: [lost], turnItems: [stopItem] })).toBeNull();
+    expect(
+      deriveUnstoppedInterruptedRun({ runs: [lost, run("next", 2, "completed")], turnItems: [] }),
+    ).toBeNull();
   });
 
   // regression: #15029 working timers no longer reset on every background wake

@@ -28,6 +28,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { type MarkedText, translatableDetail } from "../errors/translatable.ts";
+import type { AddHangarServerInput } from "./signIn.ts";
 import { BearerConnectionCredential, type ConnectionGateway } from "../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
 import { mapRemoteEnvironmentError } from "../connection/errors.ts";
@@ -230,13 +231,17 @@ export function hangarStatusText(status: HangarEnvironmentStatus): {
   }
 }
 
+export {
+  type AddHangarServerInput,
+  hangarAddServerErrorText,
+  hangarAddServerInput,
+  hangarDeviceTokenName,
+  hangarSignInMethod,
+  type HangarSignInMethod,
+} from "./signIn.ts";
+
 export const hangarEnvironmentKey = (serverId: string, envId: string) =>
   `${serverId}\u0000${envId}`;
-
-export interface AddHangarServerInput {
-  readonly url: string;
-  readonly token: string;
-}
 
 export interface CreateHangarEnvironmentInput {
   readonly template?: string;
@@ -244,10 +249,17 @@ export interface CreateHangarEnvironmentInput {
   readonly useRepoConfig?: boolean;
 }
 
+/** What `/.well-known/hangar` says about signing in, read before the person picks a method. */
+export interface HangarServerSignIn {
+  readonly instanceName: string;
+  readonly password: boolean;
+}
+
 export class Hangar extends Context.Service<
   Hangar,
   {
     readonly servers: SubscriptionRef.SubscriptionRef<ReadonlyArray<HangarServerRecord>>;
+    readonly discoverServer: (url: string) => Effect.Effect<HangarServerSignIn, HangarError>;
     readonly addServer: (
       input: AddHangarServerInput,
     ) => Effect.Effect<HangarServerRecord, HangarError>;
@@ -309,8 +321,51 @@ export class Hangar extends Context.Service<
      * reconnect follows from it (`layerReconnectWhenSettled`), so its error matches Hangar again.
      */
     readonly settled: Stream.Stream<ConnectionGateway>;
+    /**
+     * Why the environment went down, for a turn it cut short: Hangar's last problem for it, kept
+     * across the recovery. The first run that asks claims it, so it never explains a later
+     * interruption; a problem older than an hour explains none.
+     */
+    readonly interruptionReason: (
+      gateway: ConnectionGateway,
+      run: HangarInterruptedRun,
+    ) => Effect.Effect<HangarProblem | undefined>;
   }
 >()("@t3tools/client-runtime/hangar/service/Hangar") {}
+
+/** A turn T3 Code marked interrupted without anyone stopping it, in epoch milliseconds. */
+export interface HangarInterruptedRun {
+  readonly runId: string;
+  readonly startedAtMs: number;
+  readonly completedAtMs: number;
+}
+
+interface RememberedProblem {
+  readonly problem: HangarProblem;
+  readonly observedAtMs: number;
+}
+
+const PROBLEM_MAX_AGE_MS = Duration.toMillis(Duration.hours(1));
+// Hangar's clock and this device's can disagree by a little.
+const CLOCK_SLACK_MS = Duration.toMillis(Duration.minutes(2));
+
+const statusProblem = (status: HangarEnvironmentStatus | undefined): HangarProblem | undefined =>
+  status?._tag === "recovering" || status?._tag === "failed" ? status.problem : undefined;
+
+/** Whether the problem can be what cut the run short: it began while the run was working. */
+const problemExplainsRun = (
+  remembered: RememberedProblem,
+  run: HangarInterruptedRun,
+  nowMs: number,
+): boolean => {
+  const since = remembered.problem.since ? Date.parse(remembered.problem.since) : Number.NaN;
+  const beganAtMs = Number.isFinite(since) ? since : remembered.observedAtMs;
+  return (
+    nowMs - remembered.observedAtMs <= PROBLEM_MAX_AGE_MS &&
+    beganAtMs >= run.startedAtMs - CLOCK_SLACK_MS &&
+    beganAtMs <= run.completedAtMs + CLOCK_SLACK_MS
+  );
+};
 
 const tokenKey = (serverId: string) => `hangar:${serverId}`;
 
@@ -337,15 +392,63 @@ const make = Effect.gen(function* () {
     new Map(),
   );
   const waking = yield* Ref.make<ReadonlySet<string>>(new Set());
+  // The status clears once the environment is back; why it went down outlives that.
+  const problems = yield* Ref.make<ReadonlyMap<string, RememberedProblem>>(new Map());
+  const claimedReasons = yield* Ref.make<ReadonlyMap<string, HangarProblem>>(new Map());
 
-  const setStatus = (key: string, status: HangarEnvironmentStatus | undefined) =>
-    SubscriptionRef.update(statuses, (current) => {
-      if (status === undefined && !current.has(key)) return current;
+  const rememberProblem = Effect.fn("Hangar.rememberProblem")(function* (
+    key: string,
+    problem: HangarProblem,
+  ) {
+    const observedAtMs = yield* Clock.currentTimeMillis;
+    yield* Ref.update(problems, (current) => {
+      const previous = current.get(key);
+      // The same problem seen again keeps when it was first seen.
+      if (previous !== undefined && previous.problem.code === problem.code) {
+        return previous.problem.since === problem.since
+          ? current
+          : new Map(current).set(key, { ...previous, problem });
+      }
+      return new Map(current).set(key, { problem, observedAtMs });
+    });
+  });
+
+  const setStatus = (key: string, status: HangarEnvironmentStatus | undefined) => {
+    const problem = statusProblem(status);
+    return (problem === undefined ? Effect.void : rememberProblem(key, problem)).pipe(
+      Effect.andThen(
+        SubscriptionRef.update(statuses, (current) => {
+          if (status === undefined && !current.has(key)) return current;
+          const next = new Map(current);
+          if (status === undefined) next.delete(key);
+          else next.set(key, status);
+          return next;
+        }),
+      ),
+    );
+  };
+
+  const interruptionReason = Effect.fn("Hangar.interruptionReason")(function* (
+    gateway: ConnectionGateway,
+    run: HangarInterruptedRun,
+  ) {
+    const key = hangarEnvironmentKey(gateway.serverId, gateway.envId);
+    const runKey = `${key}\u0000${run.runId}`;
+    const claimed = (yield* Ref.get(claimedReasons)).get(runKey);
+    if (claimed !== undefined) return claimed;
+    const remembered = (yield* Ref.get(problems)).get(key);
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (remembered === undefined || !problemExplainsRun(remembered, run, nowMs)) return undefined;
+    yield* Ref.update(problems, (current) => {
       const next = new Map(current);
-      if (status === undefined) next.delete(key);
-      else next.set(key, status);
+      next.delete(key);
       return next;
     });
+    yield* Ref.update(claimedReasons, (current) =>
+      new Map(current).set(runKey, remembered.problem),
+    );
+    return remembered.problem;
+  });
 
   const withHttp = <A, E>(effect: Effect.Effect<A, E, HttpClient.HttpClient>) =>
     Effect.provideService(effect, HttpClient.HttpClient, http);
@@ -368,9 +471,43 @@ const make = Effect.gen(function* () {
     } satisfies HangarApi.HangarServerAccess;
   });
 
+  const discoverServer = Effect.fn("Hangar.discoverServer")(function* (url: string) {
+    const wellKnown = yield* withHttp(HangarApi.discover(url.trim()));
+    return {
+      instanceName: wellKnown.instanceName,
+      password: wellKnown.auth.password === true,
+    } satisfies HangarServerSignIn;
+  });
+
+  /** Signs in, mints this device's API token and ends the session, which is never stored. */
+  const mintDeviceToken = Effect.fn("Hangar.mintDeviceToken")(function* (
+    apiBase: string,
+    input: { readonly username: string; readonly password: string; readonly tokenName: string },
+  ) {
+    const session = yield* withHttp(
+      HangarApi.login(apiBase, { username: input.username.trim(), password: input.password }),
+    );
+    const sessionAccess = { apiBase, token: session.token };
+    return yield* withHttp(HangarApi.createApiToken(sessionAccess, input.tokenName)).pipe(
+      Effect.ensuring(
+        withHttp(HangarApi.logout(sessionAccess)).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Hangar sign-out after minting a device token failed.", {
+              error: error.message,
+            }),
+          ),
+        ),
+      ),
+    );
+  });
+
   const addServer = Effect.fn("Hangar.addServer")(function* (input: AddHangarServerInput) {
     const wellKnown = yield* withHttp(HangarApi.discover(input.url.trim()));
-    const serverAccess = { apiBase: wellKnown.apiBase, token: input.token.trim() };
+    const token =
+      "token" in input
+        ? input.token.trim()
+        : (yield* mintDeviceToken(wellKnown.apiBase, input)).token;
+    const serverAccess = { apiBase: wellKnown.apiBase, token };
     const hello = yield* withHttp(HangarApi.hello(serverAccess));
     const record: HangarServerRecord = {
       id: `${new URL(wellKnown.apiBase).origin}#${hello.user.id}`,
@@ -527,7 +664,11 @@ const make = Effect.gen(function* () {
   ) {
     const key = hangarEnvironmentKey(gateway.serverId, gateway.envId);
     const blockedBy = (status: HangarEnvironmentStatus) =>
-      new ConnectionBlockedError({ reason: "configuration", ...hangarStatusText(status) });
+      new ConnectionBlockedError({
+        reason: "configuration",
+        stateSentence: true,
+        ...hangarStatusText(status),
+      });
     const current = (yield* SubscriptionRef.get(statuses)).get(key);
     if ((yield* Ref.get(waking)).has(key) && current !== undefined) {
       return yield* blockedBy(current);
@@ -627,6 +768,7 @@ const make = Effect.gen(function* () {
 
   return Hangar.of({
     servers,
+    discoverServer,
     addServer,
     removeServer,
     listTemplates: withAccess(HangarApi.listTemplates),
@@ -652,6 +794,7 @@ const make = Effect.gen(function* () {
     statuses,
     wake,
     settled: Stream.fromPubSub(settledHub),
+    interruptionReason,
   });
 });
 
@@ -668,7 +811,11 @@ const toConnectionError = (error: HangarError): ConnectionAttemptError => {
     });
   }
   if (error._tag === "HangarEnvironmentFailedError") {
-    return new ConnectionTransientError({ reason: "remote-unavailable", detail: error.message });
+    return new ConnectionTransientError({
+      reason: "remote-unavailable",
+      stateSentence: true,
+      detail: error.message,
+    });
   }
   if (error._tag === "HangarNoT3EndpointError") {
     return new ConnectionBlockedError({

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
+import { HangarRequestError } from "@t3tools/hangar/client";
 import { HangarGatewayTokens } from "@t3tools/hangar/gateway";
 import type { HangarEnvironment } from "@t3tools/hangar/protocol";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -222,5 +224,209 @@ describe("Hangar.authorizeConnection", () => {
       yield* hangar.authorizeConnection(gateway);
       expect((yield* SubscriptionRef.get(hangar.statuses)).get(key)).toBeUndefined();
     }).pipe(Effect.provide(broker.layer));
+  });
+});
+
+describe("Hangar.interruptionReason", () => {
+  const sinceMs = Date.parse("2026-11-27T12:00:00.000Z");
+  const since = DateTime.formatIso(DateTime.makeUnsafe(sinceMs));
+  const run = (startedAtMs: number, completedAtMs: number) => ({
+    runId: "run-1",
+    startedAtMs,
+    completedAtMs,
+  });
+
+  it.effect("keeps the problem across the recovery and gives it to one interrupted run", () => {
+    const problem = { ...oom, since };
+    const broker = makeBroker(environment({ state: "bootstrapping", problem, recovery }), [
+      environment({ state: "ready" }),
+    ]);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      yield* Effect.flip(hangar.authorizeConnection(gateway));
+      yield* hangar.wake(gateway);
+      expect((yield* SubscriptionRef.get(hangar.statuses)).get(key)).toBeUndefined();
+      const interrupted = run(sinceMs - 60_000, sinceMs + 60_000);
+      expect(yield* hangar.interruptionReason(gateway, interrupted)).toEqual(problem);
+      // Asking again keeps the answer; a later run does not get the same problem.
+      expect(yield* hangar.interruptionReason(gateway, interrupted)).toEqual(problem);
+      expect(
+        yield* hangar.interruptionReason(gateway, { ...interrupted, runId: "run-2" }),
+      ).toBeUndefined();
+    }).pipe(Effect.provide(broker.layer));
+  });
+
+  it.effect("does not explain a run that ended before the environment went down", () => {
+    const broker = makeBroker(environment({ state: "stopped", problem: { ...oom, since } }), []);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      yield* Effect.flip(hangar.authorizeConnection(gateway));
+      const earlier = run(sinceMs - 3_600_000, sinceMs - 1_800_000);
+      expect(yield* hangar.interruptionReason(gateway, earlier)).toBeUndefined();
+    }).pipe(Effect.provide(broker.layer));
+  });
+});
+
+/** A broker that only signs people in, for adding a server. */
+const makeSignInBroker = (login: () => Response) => {
+  const calls: Array<string> = [];
+  const http = HttpClient.make((request) =>
+    Effect.sync(() => {
+      const path = new URL(request.url).pathname;
+      const auth = request.headers.authorization ?? "";
+      calls.push(`${request.method} ${path} ${auth}`.trim());
+      const json = (body: unknown, status = 200) =>
+        HttpClientResponse.fromWeb(request, new Response(JSON.stringify(body), { status }));
+      if (path === "/.well-known/hangar") {
+        return json({
+          name: "hangar",
+          instanceName: "Corp",
+          protocols: ["hangar/1"],
+          apiBase: "https://hangar.test/v1",
+          auth: { kind: "token", password: true },
+        });
+      }
+      if (path === "/v1/auth/login") return HttpClientResponse.fromWeb(request, login());
+      if (path === "/v1/me/tokens")
+        return json({ id: "tok_1", name: "x", token: "hgr_device" }, 201);
+      if (path === "/v1/auth/logout") return json({});
+      if (path === "/v1/hello") return json({ protocol: "hangar/1", user: { id: "alice" } });
+      return json({ error: { code: "not_found", message: "no route" } }, 404);
+    }),
+  );
+  const layer = HangarService.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.succeed(
+          HangarService.HangarServerStore,
+          HangarService.HangarServerStore.of({ load: Effect.succeed([]), save: () => Effect.void }),
+        ),
+        ConnectionCredentialStore.layerMemory([]),
+        Layer.succeed(HangarService.HangarGatewayTokenRegistry, new HangarGatewayTokens()),
+        Layer.succeed(HttpClient.HttpClient, http),
+      ),
+    ),
+  );
+  return { calls, layer };
+};
+
+describe("Hangar.addServer with a password", () => {
+  const session = () =>
+    new Response(
+      JSON.stringify({
+        token: "hgs_session",
+        expiresAt: "2099-01-01T00:00:00Z",
+        user: { id: "alice" },
+      }),
+    );
+
+  it.effect("mints a device token, signs the session out and keeps only the token", () => {
+    const broker = makeSignInBroker(session);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      expect(yield* hangar.discoverServer("hangar.test")).toEqual({
+        instanceName: "Corp",
+        password: true,
+      });
+      const record = yield* hangar.addServer({
+        url: "hangar.test",
+        username: "alice",
+        password: "pw",
+        tokenName: "T3 Code on Pixel 9",
+      });
+      expect(record.userId).toBe("alice");
+      expect(broker.calls.filter((call) => !call.includes("well-known"))).toEqual([
+        "POST /v1/auth/login",
+        "POST /v1/me/tokens Bearer hgs_session",
+        "POST /v1/auth/logout Bearer hgs_session",
+        "POST /v1/hello Bearer hgr_device",
+      ]);
+      const store = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+      expect(Option.getOrUndefined(yield* store.get(`hangar:${record.id}`))).toEqual(
+        new BearerConnectionCredential({ token: "hgr_device" }),
+      );
+    }).pipe(Effect.provide(broker.layer));
+  });
+
+  it.effect.each([
+    [401, "unauthorized", {}, "Wrong username or password."],
+    [
+      503,
+      "backend_unavailable",
+      {},
+      "Hangar cannot reach its user directory right now. Try again in a moment.",
+    ],
+    [
+      429,
+      "quota_exceeded",
+      { "retry-after": "30" },
+      "Too many sign-in attempts. Try again in 30 seconds.",
+    ],
+  ] as const)("says why a %s sign-in failed", ([status, code, headers, text]) => {
+    const broker = makeSignInBroker(
+      () => new Response(JSON.stringify({ error: { code, message: "raw" } }), { status, headers }),
+    );
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      const error = yield* Effect.flip(
+        hangar.addServer({ url: "hangar.test", username: "a", password: "b", tokenName: "t" }),
+      );
+      expect(HangarService.hangarAddServerErrorText(error)).toBe(text);
+      expect(broker.calls.some((call) => call.includes("/me/tokens"))).toBe(false);
+    }).pipe(Effect.provide(broker.layer));
+  });
+});
+
+describe("hangarDeviceTokenName", () => {
+  it("names the device a person will recognize in Hangar's token list", () => {
+    expect(HangarService.hangarDeviceTokenName({ deviceModel: "iPhone 16 Pro", os: "iOS" })).toBe(
+      "T3 Code on iPhone 16 Pro",
+    );
+    expect(HangarService.hangarDeviceTokenName({ browser: "Firefox", os: "Linux" })).toBe(
+      "T3 Code on Firefox on Linux",
+    );
+    expect(HangarService.hangarDeviceTokenName({ os: "macOS" })).toBe("T3 Code on macOS");
+    expect(HangarService.hangarDeviceTokenName({ os: "unknown" })).toBe("T3 Code on this device");
+  });
+});
+
+describe("Hangar sign-in form", () => {
+  it("defaults to a password, keeps the person's pick, and falls back to a token", () => {
+    expect(HangarService.hangarSignInMethod(null, null)).toBe("password");
+    expect(HangarService.hangarSignInMethod(true, "token")).toBe("token");
+    expect(HangarService.hangarSignInMethod(false, "password")).toBe("token");
+  });
+
+  it("adds only what the chosen method needs, once its fields are filled in", () => {
+    const form = { url: "hangar.corp", username: "alice", password: "pw", token: "hgr_x" };
+    expect(
+      HangarService.hangarAddServerInput({ ...form, method: "password" }, "T3 Code on Mac"),
+    ).toEqual({
+      url: "hangar.corp",
+      username: "alice",
+      password: "pw",
+      tokenName: "T3 Code on Mac",
+    });
+    expect(HangarService.hangarAddServerInput({ ...form, method: "token" }, "unused")).toEqual({
+      url: "hangar.corp",
+      token: "hgr_x",
+    });
+    expect(
+      HangarService.hangarAddServerInput({ ...form, password: "", method: "password" }, "t"),
+    ).toBeNull();
+    expect(
+      HangarService.hangarAddServerInput({ ...form, url: " ", method: "token" }, "t"),
+    ).toBeNull();
+  });
+
+  it("says why a pasted token or an address did not work", () => {
+    expect(
+      HangarService.hangarAddServerErrorText(
+        new HangarRequestError({ operation: "hello", status: 401 }),
+      ),
+    ).toBe("Hangar did not accept that API token.");
+    expect(
+      HangarService.hangarAddServerErrorText(new HangarRequestError({ operation: "discover" })),
+    ).toBe("No Hangar server answered at that address.");
   });
 });
