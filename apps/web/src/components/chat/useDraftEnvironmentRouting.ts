@@ -7,6 +7,7 @@ import { useScratchProject } from "../../hooks/useScratchProject";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   type EnvironmentId,
+  type ProjectId,
   type ProviderDriverKind,
   ProviderInstanceId,
   resolveProjectProviderInstanceEnabled,
@@ -135,7 +136,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     ? logicalProjectEnvironments
         .filter((candidate) => {
           const environment = environmentById.get(candidate.environmentId);
+          // A cloud thread's instance is its own; a new thread never lands on it by balancing.
           return (
+            candidate.cloud === undefined &&
             environment?.connection.phase === "connected" &&
             (loadBalancingSettings.loadBalancingWeights[candidate.environmentId] ?? 50) > 0 &&
             referencedThreadContexts.every(
@@ -392,7 +395,9 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
     environmentChangeRef.current = null;
     setBusyEnvironmentChange(null);
     loadBalancing.refresh(
-      logicalProjectEnvironments.map((environment) => environment.environmentId),
+      logicalProjectEnvironments
+        .filter((environment) => environment.cloud === undefined)
+        .map((environment) => environment.environmentId),
     );
     setDraftThreadContext(draftId, {
       environmentSelection: "auto",
@@ -412,13 +417,21 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
           : gt("Auto balance")
     : undefined;
 
-  const onEnvironmentChange = (nextEnvironmentId: EnvironmentId) => {
+  /**
+   * `destination` names the target directly, for an environment the project list may not show
+   * yet (a cloud environment just added); its `projectId: null` starts there without a project.
+   */
+  const onEnvironmentChange = (
+    nextEnvironmentId: EnvironmentId,
+    destination?: { readonly projectId: ProjectId | null },
+  ) => {
     if (envLocked || !draftId || sendInFlightRef.current) return;
     const originalDraft = getDraftSession(draftId);
     if (!originalDraft || originalDraft.promotedTo) return;
-    const target = logicalProjectEnvironments.find(
-      (env) => env.environmentId === nextEnvironmentId,
-    );
+    const target =
+      destination === undefined
+        ? logicalProjectEnvironments.find((env) => env.environmentId === nextEnvironmentId)
+        : { environmentId: nextEnvironmentId, projectId: destination.projectId };
     if (!target) return;
     environmentChangeRef.current?.controller.abort();
     const request = {
@@ -519,7 +532,7 @@ export function useDraftEnvironmentRouting(input: DraftEnvironmentRoutingInput) 
       if (environmentChangeRef.current === request) environmentChangeRef.current = null;
       setBusyEnvironmentChange((busy) => (busy === request ? null : busy));
     };
-    const knownProject = allProjects.find(
+    const knownProject = readProjects().find(
       (project) =>
         project.environmentId === target.environmentId && project.id === target.projectId,
     );

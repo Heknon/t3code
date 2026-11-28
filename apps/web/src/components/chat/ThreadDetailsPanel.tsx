@@ -12,7 +12,7 @@ import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileState } from "../../hooks/useT3ProjectFileScripts";
-import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
+import { type CloudRunOn, type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, {
@@ -22,6 +22,7 @@ import ProjectScriptsControl, {
 import { T, useGT } from "gt-react";
 import { useState, type ComponentProps } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
+import { ThreadCloudInstanceRow } from "../hangar/ThreadCloudInstanceRow";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
@@ -75,6 +76,7 @@ interface ThreadDetailsPanelProps extends Pick<
   offersWorkspaceModes: boolean;
   envLocked: boolean;
   availableEnvironments: readonly EnvironmentOption[];
+  cloud?: CloudRunOn | undefined;
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
@@ -216,6 +218,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                         layout="panel"
                         panelSection="workspace"
                         availableEnvironments={props.availableEnvironments}
+                        cloud={props.cloud}
                         {...(props.onEnvironmentChange
                           ? { onEnvironmentChange: props.onEnvironmentChange }
                           : {})}
@@ -225,6 +228,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                         // Workspace modes follow the composer's rule, not this folder's own status.
                         showGitControls={props.offersWorkspaceModes}
                       />
+                    ) : null}
+                    {show.environment ? (
+                      <ThreadCloudInstanceRow environmentId={props.environmentId} />
                     ) : null}
 
                     {show.openIn ? (

@@ -1,15 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   connectionCatalogDisplayUrl,
+  connectionCatalogGateway,
   hasRelayRoute,
+  type ConnectionGateway,
   type EnvironmentPresentation as BaseEnvironmentPresentation,
 } from "@t3tools/client-runtime/connection";
+import { hangarCloudLabel } from "@t3tools/client-runtime/hangar";
+import { useMessages } from "gt-react";
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { useState } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
+import { m, type MessageResolver } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   environmentPresentations,
@@ -25,28 +30,44 @@ export interface EnvironmentPresentation extends BaseEnvironmentPresentation {
   readonly label: string;
   readonly displayUrl: string | null;
   readonly relayManaged: boolean;
+  /**
+   * The Hangar environment behind it. Such an environment is a cloud thread's instance, not a
+   * machine the person manages: lists of machines leave it out, and it goes by its template.
+   */
+  readonly cloud?: ConnectionGateway;
 }
 
 function projectEnvironmentPresentation(
   environmentId: EnvironmentId,
   presentation: BaseEnvironmentPresentation,
+  resolve: MessageResolver,
 ): EnvironmentPresentation {
+  const cloud = connectionCatalogGateway(presentation.entry);
   return {
     ...presentation,
     environmentId,
-    label: presentation.entry.target.label,
+    label:
+      cloud === undefined
+        ? presentation.entry.target.label
+        : hangarCloudLabel(cloud.template, resolve),
     displayUrl: connectionCatalogDisplayUrl(presentation.entry),
     relayManaged: hasRelayRoute(presentation.entry),
+    ...(cloud === undefined ? {} : { cloud }),
   };
 }
 
+/** Environments a person runs threads on as machines, leaving out cloud threads' instances. */
+export const isMachineEnvironment = (environment: Pick<EnvironmentPresentation, "cloud">) =>
+  environment.cloud === undefined;
+
 export function useEnvironments() {
+  const resolve = useMessages();
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
 
   const environments = [...presentationById.entries()].map(([environmentId, presentation]) =>
-    projectEnvironmentPresentation(environmentId, presentation),
+    projectEnvironmentPresentation(environmentId, presentation, resolve),
   );
 
   return {
@@ -81,16 +102,17 @@ export function readEnvironment(environmentId: EnvironmentId): EnvironmentPresen
   const presentation = appAtomRegistry
     .get(environmentPresentations.presentationsAtom)
     .get(environmentId);
-  return presentation ? projectEnvironmentPresentation(environmentId, presentation) : null;
+  return presentation ? projectEnvironmentPresentation(environmentId, presentation, m) : null;
 }
 
 export function useEnvironment(
   environmentId: EnvironmentId | null,
 ): EnvironmentPresentation | null {
+  const resolve = useMessages();
   const { presentation } = useEnvironmentPresentation(environmentId);
   return environmentId === null || presentation === null
     ? null
-    : projectEnvironmentPresentation(environmentId, presentation);
+    : projectEnvironmentPresentation(environmentId, presentation, resolve);
 }
 
 export function usePrimaryEnvironment(): EnvironmentPresentation | null {

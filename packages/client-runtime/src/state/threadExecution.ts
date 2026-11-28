@@ -421,6 +421,36 @@ export function formatProviderSubagentStatus(
     : resolve(msg("{label} in {elapsed}", { label, elapsed }));
 }
 
+/**
+ * The latest run that ended interrupted without anyone pressing Stop, which happens when the
+ * server lost its process (a crash or a restart). After a restart continuation, the run it
+ * continued. Times are epoch milliseconds.
+ */
+export function deriveUnstoppedInterruptedRun(
+  projection: Pick<ThreadStructure, "runs" | "turnItems">,
+): { readonly runId: RunId; readonly startedAtMs: number; readonly completedAtMs: number } | null {
+  const latest = latestExecutedRun(projection.runs);
+  const sourceId = latest?.restartContinuationOfRunId;
+  const run =
+    latest?.status === "interrupted"
+      ? latest
+      : sourceId === undefined
+        ? undefined
+        : projection.runs.find((candidate) => candidate.id === sourceId);
+  if (run?.status !== "interrupted" || run.completedAt === null) return null;
+  const stopped = projection.turnItems.some(
+    (item) =>
+      item.runId === run.id &&
+      (item.type === "run_interrupt_request" || item.type === "run_interrupt_result"),
+  );
+  if (stopped) return null;
+  return {
+    runId: run.id,
+    startedAtMs: DateTime.toEpochMillis(orchestrationV2RunWorkStartedAt(run)),
+    completedAtMs: DateTime.toEpochMillis(run.completedAt),
+  };
+}
+
 /** The run a manual continuation resumes; the server holds the queue until it does. */
 export function deriveResumableRunId(
   projection: Pick<

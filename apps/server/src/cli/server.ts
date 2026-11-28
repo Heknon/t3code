@@ -22,6 +22,7 @@ const runServerCommand = Effect.fnUntraced(function* (
   options?: {
     readonly startupPresentation?: ServerConfig.StartupPresentation;
     readonly forceAutoBootstrapProjectFromCwd?: boolean;
+    readonly autoBootstrapProjectFromCwdEnvWhenHeadless?: boolean;
     readonly rejectRunningServer?: boolean;
   },
 ) {
@@ -72,7 +73,8 @@ export const startCommand = Command.make("start", { ...sharedServerCommandFlags 
   Command.withHandler((flags) => runServerCommand(flags, { rejectRunningServer: true })),
 );
 
-// Serve never bootstraps a project, so it does not offer the flag that asks for one.
+// Serve bootstraps a project only when T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD says so (as a
+// Hangar environment does), so it does not offer the flag that asks for one.
 const { autoBootstrapProjectFromCwd: _, ...serveCommandFlags } = sharedServerCommandFlags;
 
 export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
@@ -85,7 +87,7 @@ export const serveCommand = Command.make("serve", serveCommandFlags).pipe(
       { ...flags, autoBootstrapProjectFromCwd: Option.none() },
       {
         startupPresentation: "headless",
-        forceAutoBootstrapProjectFromCwd: false,
+        autoBootstrapProjectFromCwdEnvWhenHeadless: true,
       },
     ),
   ),

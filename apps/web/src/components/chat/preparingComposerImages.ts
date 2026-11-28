@@ -212,22 +212,22 @@ export function watchComposerSendEdits(
 }
 
 /**
- * Holds a send made while the draft still has images compressing. Resolves ready once they join
- * the draft, or cancelled if the draft is edited or the send cancelled. Null means nothing needs
- * to wait. Lives outside the composer so leaving the thread still completes the send.
+ * Holds the target's send until `start` settles it, showing it as "Sending when ready". An edit to
+ * the draft or its send settings, `cancelHeldComposerSend`, or a second hold cancels it.
  */
-export function holdComposerSend(
+function holdSend(
   draftTarget: ComposerThreadTarget,
-): Promise<HeldComposerSendResult> | null {
+  start: (settle: (result: HeldComposerSendResult) => void) => () => void,
+): Promise<HeldComposerSendResult> {
   const targetKey = composerTargetKey(draftTarget);
-  if (countPreparingComposerImages(targetKey) === 0) return null;
   if (heldSends.has(targetKey)) return Promise.resolve({ status: "cancelled" });
   return new Promise((resolve) => {
     let draft = useComposerDraftStore.getState().getComposerDraft(draftTarget);
+    let stopWatching = () => {};
     const settle = (result: HeldComposerSendResult) => {
       if (heldSends.get(targetKey) !== settle) return;
       heldSends.delete(targetKey);
-      stopWatchingImages();
+      stopWatching();
       stopWatchingDraft();
       useHeldSendStore.setState((state) => {
         const targetKeys = { ...state.targetKeys };
@@ -237,11 +237,6 @@ export function holdComposerSend(
       resolve(result);
     };
     heldSends.set(targetKey, settle);
-    const stopWatchingImages = usePreparingComposerImageStore.subscribe((state) => {
-      if (state.byTargetKey[targetKey]) return;
-      // Let joinPreparedImagesToDraft finish inserting compressed images in this tick first.
-      queueMicrotask(() => settle({ status: "ready" }));
-    });
     const stopWatchingDraft = useComposerDraftStore.subscribe((state) => {
       const next = state.getComposerDraft(draftTarget);
       if (
@@ -255,6 +250,41 @@ export function holdComposerSend(
     useHeldSendStore.setState((state) => ({
       targetKeys: { ...state.targetKeys, [targetKey]: true },
     }));
+    stopWatching = start(settle);
+  });
+}
+
+/**
+ * Holds a send made while the draft still has images compressing. Resolves ready once they join
+ * the draft, or cancelled if the draft is edited or the send cancelled. Null means nothing needs
+ * to wait. Lives outside the composer so leaving the thread still completes the send.
+ */
+export function holdComposerSend(
+  draftTarget: ComposerThreadTarget,
+): Promise<HeldComposerSendResult> | null {
+  const targetKey = composerTargetKey(draftTarget);
+  if (countPreparingComposerImages(targetKey) === 0) return null;
+  return holdSend(draftTarget, (settle) =>
+    usePreparingComposerImageStore.subscribe((state) => {
+      if (state.byTargetKey[targetKey]) return;
+      // Let joinPreparedImagesToDraft finish inserting compressed images in this tick first.
+      queueMicrotask(() => settle({ status: "ready" }));
+    }),
+  );
+}
+
+/**
+ * Holds a send the person queued while the thread's environment comes back, until `ready`
+ * resolves: true sends it, false leaves it in the draft. Only this one queued send goes out;
+ * nothing else is replayed after the reconnect.
+ */
+export function holdComposerSendUntil(
+  draftTarget: ComposerThreadTarget,
+  ready: Promise<boolean>,
+): Promise<HeldComposerSendResult> {
+  return holdSend(draftTarget, (settle) => {
+    void ready.then((ok) => settle({ status: ok ? "ready" : "cancelled" }));
+    return () => {};
   });
 }
 

@@ -86,6 +86,7 @@ import {
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
+  CloudIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -102,6 +103,9 @@ import {
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
+import { cloudTemplateGroupsAtom, hangar } from "~/hangar/state";
+import { useStartCloudThread } from "~/hangar/useStartCloudThread";
+import { preferredHangarCloudChoice } from "@t3tools/client-runtime/hangar";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
@@ -141,6 +145,7 @@ import { useNewProject } from "../hooks/useNewProject";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { reportProjectFailure, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import {
+  isMachineEnvironment,
   useEnvironmentProviders,
   useEnvironments,
   usePrimaryEnvironmentId,
@@ -563,6 +568,9 @@ function OpenCommandPaletteDialog(props: {
       ),
   );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const hangarServers = useAtomValue(hangar.serversValueAtom);
+  const cloudTemplateGroups = useAtomValue(cloudTemplateGroupsAtom);
+  const startCloudThread = useStartCloudThread();
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
   const portForwardItem = useCommandPalettePortForwardItem({
@@ -650,7 +658,11 @@ function OpenCommandPaletteDialog(props: {
 
   const addProjectEnvironmentOptions = (() => {
     const options = environments
-      .filter((environment) => canCreateProjectInEnvironment(environment.connection.phase))
+      .filter(
+        (environment) =>
+          isMachineEnvironment(environment) &&
+          canCreateProjectInEnvironment(environment.connection.phase),
+      )
       .map((environment): AddProjectEnvironmentOption => {
         const isPrimary = environment.entry.target._tag === "PrimaryConnectionTarget";
         return {
@@ -773,7 +785,10 @@ function OpenCommandPaletteDialog(props: {
     onScreen: currentProjectEnvironmentId,
     primary: primaryEnvironmentId,
     connected: environments
-      .filter((environment) => environment.connection.phase === "connected")
+      .filter(
+        (environment) =>
+          isMachineEnvironment(environment) && environment.connection.phase === "connected",
+      )
       .map((environment) => environment.environmentId),
     supportsTriage,
   });
@@ -1415,6 +1430,22 @@ function OpenCommandPaletteDialog(props: {
       icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
       groups: [{ value: NEW_THREAD_IN_GROUP, label: gt("Projects"), items: projectThreadItems }],
+    });
+  }
+
+  // Starts from the template used last; "Run on" switches to another one.
+  const cloudThreadChoice = preferredHangarCloudChoice(
+    hangarServers,
+    (serverId) => cloudTemplateGroups.find((group) => group.serverId === serverId)?.templates ?? [],
+  );
+  if (cloudThreadChoice !== null) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-cloud-thread",
+      searchTerms: ["new thread", "cloud", "hangar", "remote", "environment", "template"],
+      title: gt("New cloud thread"),
+      icon: <CloudIcon className={ITEM_ICON_CLASS} />,
+      run: async () => startCloudThread(cloudThreadChoice, contextualProjectRef),
     });
   }
 

@@ -246,6 +246,11 @@ export interface ThreadDetailScreenProps {
   readonly contentPresentation: ThreadContentPresentation;
   readonly screenTone: StatusTone;
   readonly connectionError: string | null;
+  /**
+   * The environment's own state (a Hangar environment stopped, waking or down), shown as the
+   * connection status as is.
+   */
+  readonly environmentStatusSentence?: string | null;
   readonly environmentLabel: string | null;
   readonly feedbackSubmissions: ReadonlyArray<CodexFeedbackSubmission>;
   readonly onDismissFeedback: (id: MessageId) => void;
@@ -829,6 +834,13 @@ function ThreadDetailBody(
   })();
   const statusLines = [backgroundLine, lifecycleLine].filter((line) => line !== null);
   const floatingStatus = ((): FloatingWorkingStatus | null => {
+    if (props.environmentStatusSentence && !props.draftMode) {
+      return {
+        kind: "connection",
+        label: props.environmentStatusSentence,
+        onPress: props.onReconnectEnvironment,
+      };
+    }
     const connectionStatus = connectionFloatingStatus(
       {
         connectionError: props.connectionError,

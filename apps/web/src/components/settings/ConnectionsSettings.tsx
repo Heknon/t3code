@@ -55,6 +55,7 @@ import { addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { usePeerLinkHosts } from "~/state/peerLinks";
+import { HangarSettings } from "./HangarSettings";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
 import { Input } from "../ui/input";
@@ -113,6 +114,7 @@ import { desktopWslAccessStateAtom, refreshDesktopWslState } from "~/state/deskt
 import { useDesktopUpdateState } from "~/state/desktopUpdate";
 import {
   type EnvironmentPresentation,
+  isMachineEnvironment,
   useEnvironment,
   useEnvironments,
   usePrimaryEnvironment,
@@ -290,8 +292,11 @@ function ConnectionsSettingsContent({
     ? (accessSessionState.data.permissions ?? accessSessionState.data.scopes ?? null)
     : null;
   const currentAuthPolicy = desktopBridge ? null : (accessSessionState.data?.auth.policy ?? null);
+  // Cloud threads' instances are Hangar's to manage, not machines listed here.
   const savedEnvironments = environments.filter(
-    (environment) => environment.entry.target._tag !== "PrimaryConnectionTarget",
+    (environment) =>
+      environment.entry.target._tag !== "PrimaryConnectionTarget" &&
+      isMachineEnvironment(environment),
   );
   const listedEnvironments = savedEnvironments.filter(
     (environment) => !isDesktopLocalConnectionTarget(environment.entry.target),
@@ -1942,6 +1947,7 @@ function ConnectionsSettingsContent({
             />
           ))
         : null}
+      <HangarSettings />
       <LoadBalancingSettings environments={loadBalancingEnvironments} />
       <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
     </SettingsPageContainer>

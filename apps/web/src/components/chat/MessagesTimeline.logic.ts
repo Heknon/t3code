@@ -1090,6 +1090,9 @@ function deriveTurnFolds(input: {
   runlessWorkActive: boolean;
   liveSubagentEntryIds: ReadonlySet<string>;
   retainedAssistantReplyEntryIds: ReadonlySet<string>;
+  /** Why the environment cut `interruptedRunId` short, when nobody stopped it. */
+  interruptedRunId?: RunId | null | undefined;
+  interruptionReason?: string | null | undefined;
   resolve: MessageResolver;
 }): ReadonlyMap<string, TurnFold> {
   const interruptedRunIds = new Set<RunId>();
@@ -1273,13 +1276,17 @@ function deriveTurnFolds(input: {
           );
     const { resolve } = input;
     const duration = elapsedMs !== null ? formatDuration(elapsedMs, resolve) : null;
-    const label = isLatestInterruptedTurn
-      ? duration
-        ? resolve(msg("You stopped after {duration}", { duration }))
-        : resolve(msg("You stopped this response"))
-      : duration
-        ? resolve(msg("Worked for {duration}", { duration }))
-        : resolve(msg("Worked"));
+    const interruptionReason =
+      input.interruptedRunId === runId ? (input.interruptionReason ?? null) : null;
+    const label = interruptionReason
+      ? resolve(msg("Interrupted: {reason}", { reason: interruptionReason }))
+      : isLatestInterruptedTurn
+        ? duration
+          ? resolve(msg("You stopped after {duration}", { duration }))
+          : resolve(msg("You stopped this response"))
+        : duration
+          ? resolve(msg("Worked for {duration}", { duration }))
+          : resolve(msg("Worked"));
 
     // The top row keeps the whole turn's time, steers included. Work after a
     // steer folds under its own row below that steer, keyed apart from the run
@@ -1650,6 +1657,9 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    /** A run the environment cut short without anyone stopping it, and Hangar's reason. */
+    interruptedRunId?: RunId | null;
+    interruptionReason?: string | null;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
@@ -1713,6 +1723,8 @@ export function deriveMessagesTimelineRows(
           runlessWorkActive,
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
+          interruptedRunId: input.interruptedRunId,
+          interruptionReason: input.interruptionReason,
           resolve,
         });
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));

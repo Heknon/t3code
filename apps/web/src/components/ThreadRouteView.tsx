@@ -2,10 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { visibilityParentKey } from "@t3tools/client-runtime/state/threads";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { hangarCloudLabel } from "@t3tools/client-runtime/hangar";
+import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
-import { T } from "gt-react";
+import { T, useMessages, Var } from "gt-react";
 import { useEffect, useState } from "react";
 
 import ChatView from "./ChatView";
@@ -22,6 +23,7 @@ import {
 } from "../state/entities";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { hangar } from "../hangar/state";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
 import {
@@ -217,7 +219,7 @@ export function ThreadRouteView({
       redirect = <Navigate to="/" replace />;
     }
   } else if (renderState === "unreachable") {
-    view = <UnreachableEnvironmentState />;
+    view = <UnreachableEnvironmentState environmentId={target.threadRef.environmentId} />;
   } else if (hiddenByTagFilter) {
     redirect = <Navigate to="/" replace />;
   } else if (offShellBlocked) {
@@ -247,7 +249,32 @@ export function ThreadRouteView({
   );
 }
 
-function UnreachableEnvironmentState() {
+function UnreachableEnvironmentState({ environmentId }: { environmentId: EnvironmentId }) {
+  const messages = useMessages();
+  const forgotten = useAtomValue(hangar.forgottenEnvironmentAtom(environmentId));
+  if (forgotten !== undefined) {
+    const cloudLabel = hangarCloudLabel(forgotten.template, messages);
+    return (
+      <Empty className="flex-1">
+        <EmptyHeader>
+          <EmptyTitle>
+            <T>Cloud environment deleted</T>
+          </EmptyTitle>
+          <EmptyDescription>
+            <T>
+              Hangar deleted the cloud environment this thread ran on (<Var>{cloudLabel}</Var>),
+              along with its files. Start a new cloud thread to keep working.
+            </T>
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button render={<Link to="/" />} size="sm">
+            <T>Back to threads</T>
+          </Button>
+        </EmptyContent>
+      </Empty>
+    );
+  }
   return (
     <Empty className="flex-1">
       <EmptyHeader>

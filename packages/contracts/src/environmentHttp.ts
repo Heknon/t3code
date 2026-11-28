@@ -143,6 +143,7 @@ export const EnvironmentInternalErrorReason = Schema.Literals([
   "access_token_issuance_failed",
   "websocket_ticket_issuance_failed",
   "pairing_credential_issuance_failed",
+  "hangar_keys_unavailable",
   "pairing_links_load_failed",
   "pairing_link_revoke_failed",
   "client_sessions_load_failed",
@@ -273,7 +274,11 @@ export class EnvironmentInternalError extends Schema.TaggedError<EnvironmentInte
   }
 }
 
-export const EnvironmentResourceNotFoundReason = Schema.Literals(["thread_not_found"]);
+export const EnvironmentResourceNotFoundReason = Schema.Literals([
+  "thread_not_found",
+  // This server was not started by Hangar, so it has no Hangar sign-in.
+  "hangar_not_configured",
+]);
 export type EnvironmentResourceNotFoundReason = typeof EnvironmentResourceNotFoundReason.Type;
 
 export class EnvironmentResourceNotFoundError extends Schema.TaggedError<EnvironmentResourceNotFoundError>()(
@@ -637,6 +642,22 @@ class EnvironmentAuthHttpApi extends HttpApiGroup.make("auth")
       success: AuthPairingCredentialResult,
       error: EnvironmentPairingCredentialErrors,
     }).middleware(EnvironmentAuthenticatedAuth),
+  )
+  .add(
+    /**
+     * Only on a server Hangar started. The gateway's verified `X-Hangar-Assertion` signs in the
+     * environment's owner, who receives a one-time pairing credential like any new client.
+     */
+    HttpApiEndpoint.post("hangarSignIn", "/api/auth/hangar", {
+      success: AuthPairingCredentialResult,
+      error: [
+        EnvironmentAuthInvalidError,
+        EnvironmentResourceNotFoundError,
+        // The managed policy does not allow remote clients.
+        EnvironmentHttpForbiddenError,
+        EnvironmentInternalError,
+      ],
+    }),
   )
   .add(
     HttpApiEndpoint.post("revokePairingLink", "/api/auth/pairing-links/revoke", {

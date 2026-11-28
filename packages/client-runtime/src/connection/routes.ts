@@ -23,7 +23,8 @@ export type ConnectionRouteKind =
   | "tailnet"
   | "vpn"
   | "public"
-  | "ssh";
+  | "ssh"
+  | "hangar";
 
 export const RELAY_ROUTE_ID = "relay";
 
@@ -98,9 +99,13 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
       return "ssh";
     case "PrimaryConnectionTarget":
     case "BearerConnectionTarget": {
+      const profile = Option.getOrNull(route.profile);
+      // Through a Hangar gateway, whatever its address: the gateway, not the network, is the route.
+      if (profile?._tag === "BearerConnectionProfile" && profile.gateway !== undefined) {
+        return "hangar";
+      }
       const hostname = routeHostname(route);
       if (hostname === null) return "public";
-      const profile = Option.getOrNull(route.profile);
       return directAddressKind(
         hostname,
         profile?._tag === "BearerConnectionProfile" && profile.network === "tailscale",
@@ -136,6 +141,7 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   tailnet: 2,
   vpn: 2,
   public: 3,
+  hangar: 3,
   ssh: 4,
   relay: 5,
 };
@@ -199,6 +205,8 @@ export function connectionRouteLabel(route: ConnectionRoute): string {
       return msg("This device");
     case "lan":
       return "LAN";
+    case "hangar":
+      return "Hangar";
     case "tailnet":
       // Tailscale Serve answers over HTTPS on the machine's name; the same machine's
       // plain address is another route, so the two are told apart.
@@ -267,6 +275,11 @@ export function mergeLearnedRoutes(input: {
     return null;
   }
   const activeProfile = Option.getOrNull(input.activeRoute.profile);
+  // A gateway-fronted environment is reached only through its gateway; its own addresses are a
+  // container's, unreachable from here and outside the gateway's auth.
+  if (activeProfile?._tag === "BearerConnectionProfile" && activeProfile.gateway !== undefined) {
+    return null;
+  }
   const authorization =
     active._tag === "RelayConnectionTarget" ||
     (activeProfile?._tag === "BearerConnectionProfile" &&

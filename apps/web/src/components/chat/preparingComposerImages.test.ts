@@ -8,6 +8,7 @@ import {
   cancelHeldComposerSend,
   cancelPreparingComposerImages,
   holdComposerSend,
+  holdComposerSendUntil,
   joinPreparedImagesToDraft,
   removePreparingComposerImages,
   watchComposerSendEdits,
@@ -118,4 +119,32 @@ it("distinguishes draft edits from attachment progress while routing a send", ()
   drafts.setPrompt(draftTarget, "another edit");
   removePreparingComposerImages(target, new Set(["unsubmitted"]), { cancelSubmission: true });
   expect(finishCancelledSend()).toBe("attachments-cancelled");
+});
+
+it("holds a send queued while the environment wakes until it is back, and keeps it on failure, cancel or edit", async () => {
+  const draftTarget = scopeThreadRef(
+    EnvironmentId.make("environment-waking"),
+    ThreadId.make("wake"),
+  );
+  const target = composerTargetKey(draftTarget);
+  const drafts = useComposerDraftStore.getState();
+  using _store = { [Symbol.dispose]: () => drafts.clearComposerContent(draftTarget) };
+  drafts.setPrompt(draftTarget, "hello");
+
+  await expect(holdComposerSendUntil(draftTarget, Promise.resolve(true))).resolves.toEqual({
+    status: "ready",
+  });
+  await expect(holdComposerSendUntil(draftTarget, Promise.resolve(false))).resolves.toEqual({
+    status: "cancelled",
+  });
+  const never = new Promise<boolean>(() => {});
+  for (const cancel of [
+    () => cancelHeldComposerSend(target),
+    () => drafts.setPrompt(draftTarget, "hello again"),
+  ]) {
+    const held = holdComposerSendUntil(draftTarget, never);
+    cancel();
+    await expect(held).resolves.toEqual({ status: "cancelled" });
+  }
+  expect(drafts.getComposerDraft(draftTarget)?.prompt).toBe("hello again");
 });

@@ -126,6 +126,13 @@ model.
   there is and is taken as the person's answer.
   What those files go on to run, such as a package script or a file they source, is not part of
   the digest, so an approval is for the named files and not for everything the push executes.
+- **Hangar sign-in trusts a signature, not the network.** A server Hangar started (its four
+  `HANGAR_*` variables set) answers `/api/auth/hangar` with a one-time pairing credential at the
+  default grant, the same thing a pairing link hands a new device. The caller must present
+  Hangar's gateway assertion, which [`HangarSignIn`](../../apps/server/src/auth/HangarSignIn.ts)
+  verifies itself (ES256 against the broker's JWKS, issuer, this environment as audience, the
+  owner as subject, expiry). The gateway strips client-sent copies, but the check must hold for
+  a request that bypasses the gateway. Without the variables the route answers 404.
 - **Peer-link client pairing.** Only a full-access peer link may mint a one-time client pairing on
   the linked environment (since full-access agents can already run `t3 auth pairing create`). The
   linked side enforces this itself, and the operation stays a human-triggered RPC/HTTP route rather

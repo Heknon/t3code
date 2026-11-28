@@ -53,6 +53,7 @@ import {
   useConnectionDiagnosis,
 } from "../connection/ConnectionDiagnosisDetails";
 import { environmentStatusText } from "../connection/environmentStatusText";
+import { useNewTaskCloudPick } from "../hangar/useNewTaskCloudPick";
 
 const BRANCH_SEARCH_DEBOUNCE_MS = 150;
 
@@ -188,11 +189,55 @@ function PickerSurface(props: { readonly children: ReactNode }) {
   );
 }
 
+function CloudTemplatePickerRow(props: {
+  readonly name: string;
+  readonly description: string | undefined;
+  readonly selected: boolean;
+  readonly isLast: boolean;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityLabel={props.description ? `${props.name}, ${props.description}` : props.name}
+      accessibilityState={{ checked: props.selected }}
+      onPress={props.onPress}
+      className={cn(
+        "min-h-16 flex-row items-center gap-3 bg-grouped-card px-4 py-3 active:bg-subtle",
+        !props.isLast && "border-b border-border-subtle",
+      )}
+    >
+      <SymbolView name="cloud" size={20} tintColorClassName="accent-icon-muted" />
+      <View className="min-w-0 flex-1 gap-1">
+        <Text className="text-base font-t3-medium text-foreground" numberOfLines={1}>
+          {props.name}
+        </Text>
+        {props.description ? (
+          <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+            {props.description}
+          </Text>
+        ) : null}
+      </View>
+      {props.selected ? (
+        <SymbolView name="checkmark" size={16} tintColorClassName="accent-icon" />
+      ) : null}
+    </Pressable>
+  );
+}
+
 export function NewTaskEnvironmentPickerRouteScreen() {
   const gt = useGT();
   const flow = useNewTaskFlow();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const cloud = useNewTaskCloudPick();
+  const selectedCloud = flow.selectedEnvironmentCloud;
+  // The template the task is moving to, else the one its cloud instance came from.
+  const cloudChoice =
+    cloud.pending ??
+    (selectedCloud?.template === undefined
+      ? null
+      : { serverId: selectedCloud.serverId, template: selectedCloud.template });
   return (
     <View className="flex-1 bg-sheet" collapsable={false}>
       <AppBar title={gt("Environment")} hideBottomBorder onBack={() => navigation.goBack()} />
@@ -215,15 +260,46 @@ export function NewTaskEnvironmentPickerRouteScreen() {
                 disabled={flow.switchingToEnvironmentId !== null}
                 onPress={() => {
                   void Haptics.selectionAsync();
+                  cloud.dismiss();
                   void flow.switchEnvironment(environment.environmentId).then((switched) => {
                     if (switched) navigation.goBack();
                   });
                 }}
-                selected={flow.selectedEnvironmentId === environment.environmentId}
+                selected={
+                  cloud.pending === null && flow.selectedEnvironmentId === environment.environmentId
+                }
                 title={environment.environmentLabel}
               />
             ))}
           </PickerSurface>
+          {cloud.groups.map((group) => (
+            <View key={group.serverId} className="mt-6 gap-2">
+              <Text className="px-4 text-xs font-t3-medium uppercase text-foreground-muted">
+                {cloud.groups.length > 1
+                  ? group.serverName
+                  : gt("Cloud", { $context: "where a thread runs: a cloud environment" })}
+              </Text>
+              <PickerSurface>
+                {group.templates.map((template, index) => (
+                  <CloudTemplatePickerRow
+                    key={template.name}
+                    name={template.name}
+                    description={template.description}
+                    isLast={index === group.templates.length - 1}
+                    selected={
+                      cloudChoice?.serverId === group.serverId &&
+                      cloudChoice.template === template.name
+                    }
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      cloud.start({ serverId: group.serverId, template: template.name });
+                      navigation.goBack();
+                    }}
+                  />
+                ))}
+              </PickerSurface>
+            </View>
+          ))}
         </ScrollView>
       </ScreenContent>
     </View>

@@ -54,6 +54,7 @@ import { type SetStateAction, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
+  runAtomCommand,
   settlePromise,
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -124,8 +125,10 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import {
   countPreparingComposerImages,
   holdComposerSend,
+  holdComposerSendUntil,
   watchComposerSendEdits,
 } from "./preparingComposerImages";
+import { hangar } from "../../hangar/state";
 import { fileAttachmentCapabilityBlockReason } from "./composerAttachmentFiles";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { readEnvironmentScope } from "../../state/session";
@@ -244,6 +247,8 @@ interface ComposerSendInput {
   readonly isRevertingCheckpoint: boolean;
   readonly threadDetailLoading: boolean;
   readonly activeEnvironmentUnavailable: boolean;
+  /** The environment is coming back (a Hangar environment waking), so a send can wait for it. */
+  readonly activeEnvironmentQueuesSends: boolean;
   readonly isSendBusy: boolean;
   readonly sendQueuesBehindSetup: boolean;
   readonly isDraftHeroState: boolean;
@@ -343,6 +348,7 @@ export function useComposerSend(input: ComposerSendInput) {
     isRevertingCheckpoint,
     threadDetailLoading,
     activeEnvironmentUnavailable,
+    activeEnvironmentQueuesSends,
     isSendBusy,
     sendQueuesBehindSetup,
     isDraftHeroState,
@@ -531,7 +537,34 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       return;
     }
-    if (activeEnvironmentUnavailable) {
+    let heldForEnvironment = false;
+    if (activeEnvironmentUnavailable && activeEnvironmentQueuesSends && !directAnnotation) {
+      // Only this message, which the person sent while waiting, goes out after the reconnect.
+      const environmentReady = runAtomCommand(
+        appAtomRegistry,
+        hangar.wake,
+        { environmentId },
+        { reportFailure: false },
+      ).then((result) => {
+        if (result._tag === "Success") return true;
+        if (!isAtomCommandInterrupted(result)) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: m(msg("Message not sent")),
+              description:
+                thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+                m(msg("The environment did not come back. Your message is still in the draft.")),
+            }),
+          );
+        }
+        return false;
+      });
+      if ((await holdComposerSendUntil(composerDraftTarget, environmentReady)).status !== "ready") {
+        return;
+      }
+      heldForEnvironment = true;
+    } else if (activeEnvironmentUnavailable) {
       const toastSlot = environmentUnavailableSendToastSlotRef.current;
       environmentUnavailableSendToastSlotRef.current =
         (toastSlot + 1) % ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE;
@@ -557,8 +590,8 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     const heldForImages = directAnnotation ? null : holdComposerSend(composerDraftTarget);
-    if (heldForImages) {
-      if ((await heldForImages).status === "cancelled") return;
+    if (heldForImages || heldForEnvironment) {
+      if (heldForImages && (await heldForImages).status === "cancelled") return;
       const draftAfterHold = useComposerDraftStore.getState().getComposerDraft(composerDraftTarget);
       if (!draftAfterHold) return;
       // A dictation sent after leaving the thread carries its transcript outside the draft.

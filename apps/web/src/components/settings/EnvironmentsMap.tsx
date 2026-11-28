@@ -13,6 +13,9 @@ import {
   offersLinkedEnvironments,
 } from "@t3tools/client-runtime/link-request";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { Hangar } from "@t3tools/client-runtime/hangar";
+import { hangar } from "~/hangar/state";
+import { hangarGatewayOf } from "../hangar/HangarConnectionBanner";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
 import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -57,6 +60,7 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import {
   type EnvironmentPresentation,
+  isMachineEnvironment,
   useEnvironments,
   useRelayEnvironmentDiscovery,
   useRetainedRelayEnvironments,
@@ -210,6 +214,8 @@ function routeKindLabel(kind: ConnectionRouteKind, gt: GT): string {
       return gt("This device");
     case "lan":
       return "LAN";
+    case "hangar":
+      return "Hangar";
     case "tailnet":
       return "Tailscale";
     case "vpn":
@@ -269,7 +275,8 @@ function useConnectMachines() {
 function useFleetGraph() {
   const gt = useGT();
   const m = useMessages();
-  const { environments } = useEnvironments();
+  // Cloud threads' instances are Hangar's to manage, not machines on this map.
+  const environments = useEnvironments().environments.filter(isMachineEnvironment);
   const hosts = usePeerLinkHosts();
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));
@@ -1147,11 +1154,27 @@ function connectionStateText(
   environment: EnvironmentPresentation | undefined,
   refused: boolean,
   gt: GT,
+  hangarStatus?: Hangar.HangarEnvironmentStatus,
 ): string {
   if (!node.enabled && node.phase !== "unsupported") {
     return gt("Off", { $context: "environment switched off" });
   }
   if (refused) return gt("Sign-in refused");
+  // A cloud environment that is down says why: Hangar knows more than the failed connection.
+  if (hangarStatus !== undefined && node.phase !== "connected") {
+    switch (hangarStatus._tag) {
+      case "stopped":
+        return gt("Stopped", { $context: "cloud environment state" });
+      case "waking":
+        return gt("Waking…", { $context: "cloud environment state" });
+      case "recovering":
+        return gt("Restarting…", { $context: "cloud environment state" });
+      case "failed":
+        return gt("Failed", { $context: "cloud environment state" });
+      case "deleted":
+        return gt("Deleted", { $context: "cloud environment state" });
+    }
+  }
   switch (node.phase) {
     case "connected":
       return gt("Connected");
@@ -1178,8 +1201,11 @@ function environmentStatusText(
   refused: boolean,
   linkCount: number,
   gt: GT,
+  hangarStatus?: Hangar.HangarEnvironmentStatus,
 ): string {
-  if (node.phase !== "connected") return connectionStateText(node, environment, refused, gt);
+  if (node.phase !== "connected") {
+    return connectionStateText(node, environment, refused, gt, hangarStatus);
+  }
   switch (node.outgoing) {
     case "loading":
       return gt("Loading links…");
@@ -1386,9 +1412,16 @@ const FleetScene = memo(function FleetScene({
   } | null>(null);
   // A drag ends with a click on the handle it started from; that click must not open the dialog.
   const swallowClick = useRef(false);
+  const hangarStatuses = useAtomValue(hangar.statusesValueAtom);
   const focus = linkDrag === null ? (hover ?? selection) : null;
   const lit = focus === null ? null : fleetNeighborhood(graph, stacks, focus);
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+  const hangarStatusOf = (environment: EnvironmentPresentation | undefined) => {
+    const gateway = environment ? hangarGatewayOf(environment) : undefined;
+    return gateway
+      ? hangarStatuses.get(Hangar.hangarEnvironmentKey(gateway.serverId, gateway.envId))
+      : undefined;
+  };
   const environmentById = new Map(
     environments.map((environment) => [
       fleetEnvironmentNodeId(environment.environmentId),
@@ -2097,7 +2130,13 @@ const FleetScene = memo(function FleetScene({
           const state =
             node.kind === "connect"
               ? connectAvailabilityText(node.availability, gt)
-              : connectionStateText(node, environmentById.get(node.id), false, gt);
+              : connectionStateText(
+                  node,
+                  environmentById.get(node.id),
+                  false,
+                  gt,
+                  hangarStatusOf(environmentById.get(node.id)),
+                );
           return (
             <button
               key={node.id}
@@ -2159,6 +2198,7 @@ const FleetScene = memo(function FleetScene({
           routes.length > 0 && routes.every((edge) => edge.state === "refused"),
           links.filter((edge) => edge.from === node.id).length,
           gt,
+          hangarStatusOf(environment),
         );
         // The card's state is short; the name carries the reason and what it leaves unknown.
         const spoken =

@@ -80,6 +80,8 @@ import {
 import { McpAppFullscreenScreen } from "./features/threads/McpAppFullscreenScreen";
 import { ConnectionsRouteScreen } from "./features/connection/ConnectionsRouteScreen";
 import { ConnectionsNewRouteScreen } from "./features/connection/ConnectionsNewRouteScreen";
+import { HangarServerNewRouteScreen } from "./features/hangar/HangarServerNewRouteScreen";
+import { HangarServerRouteScreen } from "./features/hangar/HangarServerRouteScreen";
 import { AddProjectDestinationRoute } from "./features/projects/AddProjectDestinationRoute";
 import { AddProjectLocalRoute } from "./features/projects/AddProjectLocalRoute";
 import { AddProjectNewRoute } from "./features/projects/AddProjectNewRoute";
@@ -184,6 +186,8 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   SettingsThreads: msg("Threads"),
   SettingsAbout: msg("About"),
   SettingsEnvironmentNew: msg("Add Environment"),
+  SettingsHangarNew: msg("Add a Hangar server"),
+  SettingsHangarServer: msg("Hangar"),
   SettingsArchive: msg("Archive", { $context: "noun, settings page of archived threads" }),
   SettingsNavigation: msg("Navigation tabs"),
   SettingsAppearance: msg("Appearance"),
@@ -313,6 +317,15 @@ const SETTINGS_SCREENS = {
   SettingsEnvironmentNew: createNativeStackScreen({
     screen: ConnectionsNewRouteScreen,
     linking: "settings/environment-new",
+    options: settingsPage(),
+  }),
+  SettingsHangarNew: createNativeStackScreen({
+    screen: HangarServerNewRouteScreen,
+    linking: "settings/hangar-new",
+    options: settingsPage(),
+  }),
+  SettingsHangarServer: createNativeStackScreen({
+    screen: HangarServerRouteScreen,
     options: settingsPage(),
   }),
   SettingsArchive: createNativeStackScreen({

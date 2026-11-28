@@ -4,6 +4,9 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Base64 from "effect/encoding/Base64";
 
+import { gitConfigEnv } from "@t3tools/shared/gitConfigEnv";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 
@@ -65,16 +68,17 @@ export const cascadeRebaseStack = Effect.fn("cascadeRebaseStack")(function* (inp
   // Keep the token in this process's header, outside URLs, argv and git config.
   const remote = input.remote ?? remoteUrl(input.host, input.repository);
   const authorization = `AUTHORIZATION: basic ${Base64.encode(`x-access-token:${Redacted.value(token)}`)}`;
-  const env = {
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_CONFIG_COUNT: "3",
-    GIT_CONFIG_KEY_0: `http.${remote}.extraheader`,
-    GIT_CONFIG_VALUE_0: authorization,
-    GIT_CONFIG_KEY_1: "user.name",
-    GIT_CONFIG_VALUE_1: "T3 Code",
-    GIT_CONFIG_KEY_2: "user.email",
-    GIT_CONFIG_VALUE_2: "noreply@t3.codes",
-  };
+  // Append to inherited GIT_CONFIG_* entries (e.g. a credential helper set by the environment) instead of replacing them.
+  const hostEnv = yield* HostProcess.Environment;
+  const platform = yield* HostProcess.Platform;
+  const env: NodeJS.ProcessEnv = { ...hostEnv, GIT_TERMINAL_PROMPT: "0" };
+  for (const [key, value] of [
+    [`http.${remote}.extraheader`, authorization],
+    ["user.name", "T3 Code"],
+    ["user.email", "noreply@t3.codes"],
+  ] as const) {
+    Object.assign(env, gitConfigEnv(env, key, value, platform));
+  }
   const git = (args: ReadonlyArray<string>, allowNonZeroExit = false) =>
     process.run({
       operation: "cascadeRebaseStack",

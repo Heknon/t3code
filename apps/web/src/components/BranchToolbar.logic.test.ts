@@ -23,6 +23,10 @@ import {
   isBranchHoldCurrent,
   offersWorkspaceModes,
   toBranchActionErrorMessage,
+  cloudTemplateValue,
+  machineEnvironmentOptions,
+  parseCloudTemplateValue,
+  resolveActiveCloudChoice,
 } from "./BranchToolbar.logic";
 
 describe("toBranchActionErrorMessage", () => {
@@ -473,5 +477,31 @@ describe("resolveConfirmedSelectedRef", () => {
     expect(resolveConfirmedSelectedRef(listed, refs === null ? null : { refs }).worktreePath).toBe(
       expected,
     );
+  });
+});
+
+describe("cloud templates in Run on", () => {
+  const cloud = { kind: "hangar" as const, serverId: "https://hangar.test#u1", envId: "e1" };
+
+  it("keeps cloud instances out of the machines and reads a template's value back", () => {
+    const desk = { environmentId: EnvironmentId.make("desk") };
+    const instance = { environmentId: EnvironmentId.make("cloud"), cloud };
+    expect(machineEnvironmentOptions([desk, instance])).toEqual([desk]);
+    const choice = { serverId: cloud.serverId, template: "gpu:large" };
+    expect(parseCloudTemplateValue(cloudTemplateValue(choice))).toEqual(choice);
+    expect(parseCloudTemplateValue("env:cloud")).toBeNull();
+  });
+
+  it("shows the template being moved to, else the instance's own", () => {
+    const pending = { serverId: "s2", template: "big" };
+    const onInstance = { cloud: { ...cloud, template: "default" } };
+    expect(resolveActiveCloudChoice(onInstance, pending)).toEqual(pending);
+    expect(resolveActiveCloudChoice(onInstance, null)).toEqual({
+      serverId: cloud.serverId,
+      template: "default",
+    });
+    // An instance saved before templates were recorded names none.
+    expect(resolveActiveCloudChoice({ cloud }, null)).toBeNull();
+    expect(resolveActiveCloudChoice({}, null)).toBeNull();
   });
 });

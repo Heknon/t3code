@@ -12,9 +12,13 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { CloudEnvironmentRows } from "../connection/CloudEnvironmentRows";
 import { LocalEnvironmentList } from "../connection/LocalEnvironmentList";
 import { PullRequestRoutingSettings } from "../connection/PullRequestRoutingSettings";
+import { HangarSettingsSection } from "../hangar/HangarSettingsSection";
 import { splitEnvironmentSections } from "../connection/environmentSections";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
-import { useRemoteConnections } from "../../state/use-remote-environment-registry";
+import {
+  useRemoteConnections,
+  useSavedRemoteConnections,
+} from "../../state/use-remote-environment-registry";
 import { relayEnvironmentDiscovery } from "../../state/relay";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -37,8 +41,12 @@ export function SettingsEnvironmentsRouteScreen() {
   } = useRemoteConnections();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const { savedConnectionsById } = useSavedRemoteConnections();
   const environmentSections = splitEnvironmentSections({
-    connectedEnvironments,
+    // Cloud threads' instances are Hangar's to manage, not machines listed here.
+    connectedEnvironments: connectedEnvironments.filter(
+      (environment) => savedConnectionsById[environment.environmentId]?.cloud === undefined,
+    ),
     cloudEnvironments: null,
   });
   const localEnvironments = SHOWCASE_ENABLED
@@ -154,6 +162,7 @@ export function SettingsEnvironmentsRouteScreen() {
               }
             : {})}
         />
+        <HangarSettingsSection />
         <PullRequestRoutingSettings />
       </ScrollView>
     </SettingsScreen>

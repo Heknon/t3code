@@ -269,6 +269,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   options?: {
     readonly startupPresentation?: ServerConfig.StartupPresentation;
     readonly forceAutoBootstrapProjectFromCwd?: boolean;
+    /** Headless startup bootstraps a project only when `T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD` asks. */
+    readonly autoBootstrapProjectFromCwdEnvWhenHeadless?: boolean;
     readonly rejectRunningServer?: boolean;
     readonly prepareDirectories?: boolean;
     readonly selectAutomaticPort?: (
@@ -390,6 +392,9 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const autoBootstrapProjectFromCwd = Option.getOrElse(
     resolveOptionPrecedence(
       Option.fromUndefinedOr(options?.forceAutoBootstrapProjectFromCwd),
+      isHeadlessStartup && options?.autoBootstrapProjectFromCwdEnvWhenHeadless === true
+        ? Option.fromUndefinedOr(env.autoBootstrapProjectFromCwd)
+        : Option.none(),
       isHeadlessStartup ? Option.some(false) : Option.none(),
       normalizedFlags.autoBootstrapProjectFromCwd,
       Option.fromUndefinedOr(env.autoBootstrapProjectFromCwd),

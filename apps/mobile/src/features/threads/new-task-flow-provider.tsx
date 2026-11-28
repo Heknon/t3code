@@ -1,4 +1,5 @@
 import { ActiveNewTaskContext } from "../../state/active-new-task";
+import type { ConnectionGateway } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { msg, useMessages } from "gt-react-native";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -203,6 +204,8 @@ type NewTaskFlowContextValue = {
     readonly draftId: string;
     readonly kind: "missing" | "pickProject";
   } | null;
+  /** The Hangar environment the task runs on, when it is a cloud thread's instance. */
+  readonly selectedEnvironmentCloud: ConnectionGateway | null;
   readonly selectEnvironment: (environmentId: EnvironmentId) => void;
   readonly switchEnvironment: (environmentId: EnvironmentId) => Promise<boolean>;
   readonly switchingToEnvironmentId: EnvironmentId | null;
@@ -856,8 +859,10 @@ export function NewTaskFlowProvider(
     };
   };
 
+  // A cloud thread's instance is its own; a new task picks a cloud template instead.
   const scratchEnvironments = connectedEnvironments.filter(
     (environment) =>
+      savedConnectionsById[environment.environmentId]?.cloud === undefined &&
       availableScratchWorkspaceRoot(
         environment.connectionState,
         serverConfigs.get(environment.environmentId),
@@ -907,7 +912,7 @@ export function NewTaskFlowProvider(
         continue;
       }
       const environment = savedConnectionsById[project.environmentId];
-      if (!environment) {
+      if (!environment || environment.cloud !== undefined) {
         continue;
       }
       seen.add(project.environmentId);
@@ -919,10 +924,16 @@ export function NewTaskFlowProvider(
     return result;
   })();
 
+  const selectedEnvironmentCloud =
+    selectedEnvironmentId === null
+      ? null
+      : (savedConnectionsById[selectedEnvironmentId]?.cloud ?? null);
+
   const value = {
     activeNewTask,
     projectScopes,
     selectedEnvironmentId,
+    selectedEnvironmentCloud,
     selectedProjectKey,
     selectedModelKey,
     workspaceMode,
