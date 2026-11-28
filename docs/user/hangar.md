@@ -18,6 +18,8 @@ Open the command palette and choose **New thread in a cloud environment**, or se
 
 Turn off **Use the repository's own environment config** to ignore the repository's `.hangar/devcontainer.json` and use only the template.
 
+By default each cloud thread gets its own environment. To have threads for the same repository share one, set **Cloud environments** to **Per project** for that Hangar server in Settings. A new thread then reuses the repository's environment for the same template, starting it if it stopped, and only creates one when there is none. Threads without a repository always get their own environment.
+
 ## When environments stop and wake
 
 An environment stops some hours after you last used it: when no device is connected and no agent is working in it. The exact time is set by the template or your Hangar operator. A turn waiting for your approval or an answer does not count as working, so an unanswered prompt does not keep it running.

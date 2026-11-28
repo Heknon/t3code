@@ -6008,6 +6008,7 @@
   "296341b1587fa8d9": "Use the repository's own environment config",
   "5c5b41d8dd942c12": "Hangar could not create the environment",
   "baaf07d893736ec8": "Create",
+  "7036001cf094506c": "このリポジトリには既に環境があるため、新しいスレッドはそれを共有します。",
   "f30d892cecb95456": [
     "Step: ",
     {
@@ -8799,6 +8800,10 @@
   "7a6ba4f065e41b77": "Hangar のユーザー名",
   "c9113b41fb97f5d6": "Hangar のパスワード",
   "597306383ba8e7e7": "Remove {name} from this device?\nIts environments keep running in Hangar. Environments you added to T3 Code stop connecting until you add the server again.",
+  "0e7abf1559e2a39d": "クラウド環境",
+  "37412a4908744dc0": "プロジェクト単位では、リポジトリの新しいスレッドはそのリポジトリの環境を共有します。リポジトリのないスレッドは常に専用の環境を使います。",
+  "94c511901622b107": "スレッドごと",
+  "67170350750efe1d": "プロジェクトごと",
   "69996506cf38a7a8": "Could not list environments",
   "35e18dd2f6cf7c44": "No environments yet",
   "0a52c68ba59a0a20": "Hangar は T3 Code のクラウド環境を実行します。URL を入力し、サインインするか、Hangar の管理者から受け取った API トークンを貼り付けてください。",

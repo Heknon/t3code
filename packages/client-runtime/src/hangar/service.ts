@@ -51,6 +51,8 @@ export const HangarServerRecord = Schema.Struct({
   apiBase: Schema.String,
   instanceName: Schema.String,
   userId: Schema.String,
+  /** Whether a new cloud thread gets its own environment or shares its project's. */
+  environmentScope: Schema.optionalKey(Schema.Literals(["thread", "project"])),
 });
 export type HangarServerRecord = typeof HangarServerRecord.Type;
 
@@ -249,6 +251,65 @@ export interface CreateHangarEnvironmentInput {
   readonly useRepoConfig?: boolean;
 }
 
+export type HangarEnvironmentScope = NonNullable<HangarServerRecord["environmentScope"]>;
+
+export interface HangarProvisionedEnvironment {
+  readonly environment: HangarEnvironment;
+  /** True when an existing environment for the project was reused. */
+  readonly reused: boolean;
+}
+
+/** `https://GitHub.com/acme/app.git`, `git@github.com:acme/app` → `github.com/acme/app`. */
+export const normalizeRepoUrl = (url: string): string => {
+  const trimmed = url.trim();
+  const scp = /^[\w.-]+@([^:/]+):(.+)$/.exec(trimmed);
+  const [host, path] = scp
+    ? [scp[1]!, scp[2]!]
+    : (() => {
+        const rest = trimmed.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^[^@/]*@/, "");
+        const slash = rest.indexOf("/");
+        return slash === -1 ? [rest, ""] : [rest.slice(0, slash), rest.slice(slash + 1)];
+      })();
+  const cleanPath = path
+    .replace(/[?#].*$/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "");
+  return cleanPath ? `${host.toLowerCase()}/${cleanPath}` : host.toLowerCase();
+};
+
+/** Labels that identify the project an environment was made for; empty without a repository. */
+const hangarProjectLabels = (
+  input: CreateHangarEnvironmentInput,
+): Readonly<Record<string, string>> =>
+  input.repo
+    ? {
+        "t3code.project": normalizeRepoUrl(input.repo.url),
+        "t3code.template": input.template ?? "",
+      }
+    : {};
+
+// A failed environment is left alone: reusing it would hide the failure behind a new thread.
+const REUSE_ORDER: ReadonlyArray<HangarEnvironment["state"]> = [
+  "ready",
+  "bootstrapping",
+  "provisioning",
+  "pending",
+  "stopping",
+  "stopped",
+];
+
+/** The environment a project's new thread should share, if any. */
+export const pickProjectEnvironment = (
+  environments: ReadonlyArray<HangarEnvironment>,
+): HangarEnvironment | undefined =>
+  [...environments]
+    .filter((environment) => REUSE_ORDER.includes(environment.state))
+    .sort(
+      (a, b) =>
+        REUSE_ORDER.indexOf(a.state) - REUSE_ORDER.indexOf(b.state) ||
+        b.lastActiveAt.localeCompare(a.lastActiveAt),
+    )[0];
+
 /** What `/.well-known/hangar` says about signing in, read before the person picks a method. */
 export interface HangarServerSignIn {
   readonly instanceName: string;
@@ -264,16 +325,29 @@ export class Hangar extends Context.Service<
       input: AddHangarServerInput,
     ) => Effect.Effect<HangarServerRecord, HangarError>;
     readonly removeServer: (serverId: string) => Effect.Effect<void>;
+    readonly setEnvironmentScope: (
+      serverId: string,
+      scope: HangarEnvironmentScope,
+    ) => Effect.Effect<void>;
     readonly listTemplates: (
       serverId: string,
     ) => Effect.Effect<ReadonlyArray<HangarTemplate>, HangarError>;
     readonly listEnvironments: (
       serverId: string,
+      filter?: { readonly labels?: Readonly<Record<string, string>> },
     ) => Effect.Effect<ReadonlyArray<HangarEnvironment>, HangarError>;
     readonly createEnvironment: (
       serverId: string,
       input: CreateHangarEnvironmentInput,
     ) => Effect.Effect<HangarEnvironment, HangarError>;
+    /**
+     * Creates an environment, or with the server's `project` scope and a repository, reuses the
+     * environment already made for that repository and template (starting it when stopped).
+     */
+    readonly provisionEnvironment: (
+      serverId: string,
+      input: CreateHangarEnvironmentInput,
+    ) => Effect.Effect<HangarProvisionedEnvironment, HangarError>;
     readonly startEnvironment: (
       serverId: string,
       envId: string,
@@ -535,6 +609,18 @@ const make = Effect.gen(function* () {
     yield* credentials.remove(tokenKey(serverId)).pipe(Effect.ignore);
   });
 
+  const setEnvironmentScope = Effect.fn("Hangar.setEnvironmentScope")(function* (
+    serverId: string,
+    scope: HangarEnvironmentScope,
+  ) {
+    const next = yield* SubscriptionRef.updateAndGet(servers, (current) =>
+      current.map((entry) =>
+        entry.id === serverId ? { ...entry, environmentScope: scope } : entry,
+      ),
+    );
+    yield* store.save(next);
+  });
+
   const withAccess =
     <A, Args extends ReadonlyArray<unknown>>(
       run: (
@@ -762,18 +848,42 @@ const make = Effect.gen(function* () {
       ...(input.repo ? { repo: input.repo } : {}),
       ...(input.useRepoConfig === undefined ? {} : { useRepoConfig: input.useRepoConfig }),
       runtimes: [HANGAR_T3_RUNTIME],
-      labels: { harness: "t3code" },
+      labels: { harness: "t3code", ...hangarProjectLabels(input) },
     } satisfies HangarCreateEnvironmentRequest),
   );
+
+  const provisionEnvironment = Effect.fn("Hangar.provisionEnvironment")(function* (
+    serverId: string,
+    input: CreateHangarEnvironmentInput,
+  ) {
+    const server = (yield* SubscriptionRef.get(servers)).find((entry) => entry.id === serverId);
+    const labels = hangarProjectLabels(input);
+    if (server?.environmentScope === "project" && Object.keys(labels).length > 0) {
+      const existing = pickProjectEnvironment(
+        yield* withAccess(HangarApi.listEnvironments)(serverId, { labels }),
+      );
+      if (existing) {
+        const environment =
+          existing.state === "stopped"
+            ? yield* withAccess(HangarApi.startEnvironment)(serverId, existing.envId)
+            : existing;
+        return { environment, reused: true } satisfies HangarProvisionedEnvironment;
+      }
+    }
+    const environment = yield* createEnvironment(serverId, input);
+    return { environment, reused: false } satisfies HangarProvisionedEnvironment;
+  });
 
   return Hangar.of({
     servers,
     discoverServer,
     addServer,
     removeServer,
+    setEnvironmentScope,
     listTemplates: withAccess(HangarApi.listTemplates),
     listEnvironments: withAccess(HangarApi.listEnvironments),
     createEnvironment,
+    provisionEnvironment,
     startEnvironment: withAccess(HangarApi.startEnvironment),
     stopEnvironment: withAccess(HangarApi.stopEnvironment),
     deleteEnvironment: Effect.fn("Hangar.deleteEnvironment")(function* (serverId, envId) {

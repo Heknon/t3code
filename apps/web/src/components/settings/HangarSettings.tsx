@@ -182,6 +182,7 @@ function HangarServerRows({ server }: { readonly server: Hangar.HangarServerReco
   const gt = useGT();
   const environments = useAtomValue(hangar.environmentsAtom(server.id));
   const removeServer = useAtomCommand(hangar.removeServer);
+  const setEnvironmentScope = useAtomCommand(hangar.setEnvironmentScope);
   const [creating, setCreating] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
 
@@ -215,6 +216,27 @@ function HangarServerRows({ server }: { readonly server: Hangar.HangarServerReco
               <T>Remove</T>
             </Button>
           </div>
+        }
+      />
+      <SettingsRow
+        title={gt("Cloud environments")}
+        description={gt(
+          "Per project, a new thread for a repository shares that repository's environment. Threads without a repository always get their own.",
+        )}
+        control={
+          <ToggleGroup
+            aria-label={gt("Cloud environments")}
+            value={[server.environmentScope ?? "thread"]}
+            onValueChange={(next) => {
+              const scope = next[0];
+              if (scope === "thread" || scope === "project") {
+                void setEnvironmentScope({ serverId: server.id, scope });
+              }
+            }}
+          >
+            <Toggle value="thread">{gt("Per thread")}</Toggle>
+            <Toggle value="project">{gt("Per project")}</Toggle>
+          </ToggleGroup>
         }
       />
       {AsyncResult.isFailure(environments) && rows.length === 0 ? (

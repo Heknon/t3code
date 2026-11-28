@@ -6027,6 +6027,7 @@
   "296341b1587fa8d9": "Use the repository's own environment config",
   "5c5b41d8dd942c12": "Hangar could not create the environment",
   "baaf07d893736ec8": "Create",
+  "7036001cf094506c": "Det här repot har redan en miljö, så den nya tråden delar den.",
   "f30d892cecb95456": [
     "Step: ",
     {
@@ -8850,6 +8851,10 @@
   "7a6ba4f065e41b77": "Hangar-användarnamn",
   "c9113b41fb97f5d6": "Hangar-lösenord",
   "597306383ba8e7e7": "Remove {name} from this device?\nIts environments keep running in Hangar. Environments you added to T3 Code stop connecting until you add the server again.",
+  "0e7abf1559e2a39d": "Molnmiljöer",
+  "37412a4908744dc0": "Per projekt delar en ny tråd för ett repo det repots miljö. Trådar utan repo får alltid en egen.",
+  "94c511901622b107": "Per tråd",
+  "67170350750efe1d": "Per projekt",
   "69996506cf38a7a8": "Could not list environments",
   "35e18dd2f6cf7c44": "No environments yet",
   "0a52c68ba59a0a20": "Hangar kör molnmiljöer för T3 Code. Ange dess URL och logga sedan in eller klistra in en API-token från din Hangar-operatör.",

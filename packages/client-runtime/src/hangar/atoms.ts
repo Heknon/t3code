@@ -20,6 +20,7 @@ import {
   waitUntilReady,
   Hangar,
   hangarEnvironmentKey,
+  type HangarEnvironmentScope,
   type HangarEnvironmentStatus,
   type HangarServerRecord,
 } from "./service.ts";
@@ -175,10 +176,17 @@ export function createHangarAtoms<R, E>(
     execute: (input: Lifecycle) =>
       Effect.flatMap(Hangar, (hangar) => hangar.deleteEnvironment(input.serverId, input.envId)),
   });
-  const createEnvironment = createRuntimeCommand(runtime, {
-    label: "hangar:create-environment",
+  /** Creates an environment, or shares the project's one when the server says so. */
+  const provisionEnvironment = createRuntimeCommand(runtime, {
+    label: "hangar:provision-environment",
     execute: (input: { readonly serverId: string } & CreateHangarEnvironmentInput) =>
-      Effect.flatMap(Hangar, (hangar) => hangar.createEnvironment(input.serverId, input)),
+      Effect.flatMap(Hangar, (hangar) => hangar.provisionEnvironment(input.serverId, input)),
+  });
+  const setEnvironmentScope = createRuntimeCommand(runtime, {
+    label: "hangar:set-environment-scope",
+    scheduler,
+    execute: (input: { readonly serverId: string; readonly scope: HangarEnvironmentScope }) =>
+      Effect.flatMap(Hangar, (hangar) => hangar.setEnvironmentScope(input.serverId, input.scope)),
   });
   /** Adds the environment to T3 Code; resolves to its T3 environment id. */
   const connect = createRuntimeCommand(runtime, {
@@ -198,12 +206,30 @@ export function createHangarAtoms<R, E>(
       mode: "singleFlight",
       key: (input: Lifecycle) => environmentKey(input.serverId, input.envId),
     },
-    execute: (input: Lifecycle) =>
-      waitUntilReady(input.serverId, input.envId).pipe(
-        Effect.andThen(
-          connectEnvironment({ kind: "hangar", serverId: input.serverId, envId: input.envId }),
-        ),
-      ),
+    execute: Effect.fn("Hangar.connectWhenReady")(function* (input: Lifecycle) {
+      const gateway: ConnectionGateway = {
+        kind: "hangar",
+        serverId: input.serverId,
+        envId: input.envId,
+      };
+      // A project's shared environment may already be in T3 Code; waking it reconnects it.
+      const existing = yield* gatewayConnection(gateway);
+      if (existing !== undefined) {
+        yield* wakeConnection(existing, gateway, false);
+        return existing;
+      }
+      yield* waitUntilReady(input.serverId, input.envId).pipe(
+        Effect.catchTags({
+          HangarEnvironmentFailedError: (error) =>
+            error.state === "stopped"
+              ? Effect.flatMap(Hangar, (hangar) =>
+                  hangar.startEnvironment(input.serverId, input.envId),
+                ).pipe(Effect.andThen(waitUntilReady(input.serverId, input.envId)))
+              : Effect.fail(error),
+        }),
+      );
+      return yield* connectEnvironment(gateway);
+    }),
   });
 
   const statusesAtom = runtime.atom(
@@ -337,7 +363,8 @@ export function createHangarAtoms<R, E>(
     startEnvironment,
     stopEnvironment,
     deleteEnvironment,
-    createEnvironment,
+    provisionEnvironment,
+    setEnvironmentScope,
     connect,
   };
 }

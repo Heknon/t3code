@@ -48,6 +48,8 @@ export function HangarServerRouteScreen({ route }: StaticScreenProps<HangarServe
   const server = useAtomValue(hangar.serversValueAtom).find((entry) => entry.id === serverId);
   const environments = useAtomValue(hangar.environmentsAtom(serverId));
   const removeServer = useAtomCommand(hangar.removeServer);
+  const setEnvironmentScope = useAtomCommand(hangar.setEnvironmentScope);
+  const scope = server?.environmentScope ?? "thread";
   const rows = AsyncResult.getOrElse(environments, () => [] as ReadonlyArray<HangarEnvironment>);
 
   const confirmRemove = () =>
@@ -101,6 +103,24 @@ export function HangarServerRouteScreen({ route }: StaticScreenProps<HangarServe
             ))
           )}
           <NewHangarEnvironmentForm serverId={serverId} />
+          <ListSection
+            title={gt("Cloud environments")}
+            footer={gt(
+              "Per project, a new thread for a repository shares that repository's environment. Threads without a repository always get their own.",
+            )}
+          >
+            <ListChoiceRow
+              label={gt("Per thread")}
+              selected={scope === "thread"}
+              onPress={() => void setEnvironmentScope({ serverId, scope: "thread" })}
+            />
+            <ListChoiceRow
+              separated
+              label={gt("Per project")}
+              selected={scope === "project"}
+              onPress={() => void setEnvironmentScope({ serverId, scope: "project" })}
+            />
+          </ListSection>
           <ListSection>
             <ListActionRow
               icon="trash"
@@ -222,11 +242,11 @@ function NewHangarEnvironmentForm({ serverId }: { readonly serverId: string }) {
   const [state, setState] = useState<
     | { readonly _tag: "idle" }
     | { readonly _tag: "creating" }
-    | { readonly _tag: "waiting"; readonly envId: string }
+    | { readonly _tag: "waiting"; readonly envId: string; readonly reused: boolean }
     | { readonly _tag: "failed"; readonly message: string }
-    | { readonly _tag: "connected" }
+    | { readonly _tag: "connected"; readonly reused: boolean }
   >({ _tag: "idle" });
-  const create = useAtomCommand(hangar.createEnvironment, { reportFailure: false });
+  const provision = useAtomCommand(hangar.provisionEnvironment, { reportFailure: false });
   const connectWhenReady = useAtomCommand(hangar.connectWhenReady, { reportFailure: false });
   const options = AsyncResult.getOrElse(templates, () => [] as ReadonlyArray<HangarTemplate>);
   const working = state._tag === "creating" || state._tag === "waiting";
@@ -234,7 +254,7 @@ function NewHangarEnvironmentForm({ serverId }: { readonly serverId: string }) {
   const submit = async () => {
     if (working) return;
     setState({ _tag: "creating" });
-    const created = await create({
+    const created = await provision({
       serverId,
       ...(template === NO_TEMPLATE ? {} : { template }),
       ...(repoUrl.trim() === "" ? {} : { repo: { url: repoUrl.trim() } }),
@@ -244,11 +264,12 @@ function NewHangarEnvironmentForm({ serverId }: { readonly serverId: string }) {
       return;
     }
     // Creation returns at once; the environment comes up over the next minutes.
-    setState({ _tag: "waiting", envId: created.value.envId });
-    const connected = await connectWhenReady({ serverId, envId: created.value.envId });
+    const { environment, reused } = created.value;
+    setState({ _tag: "waiting", envId: environment.envId, reused });
+    const connected = await connectWhenReady({ serverId, envId: environment.envId });
     setState(
       AsyncResult.isSuccess(connected)
-        ? { _tag: "connected" }
+        ? { _tag: "connected", reused }
         : { _tag: "failed", message: failureText(connected) ?? "" },
     );
     if (AsyncResult.isSuccess(connected)) setRepoUrl("");
@@ -256,11 +277,17 @@ function NewHangarEnvironmentForm({ serverId }: { readonly serverId: string }) {
 
   const note =
     state._tag === "waiting"
-      ? gt("Creating {environment}… T3 Code adds it once it is ready.", {
-          environment: state.envId,
-        })
+      ? state.reused
+        ? gt("Using this repository's environment {environment}…", {
+            environment: state.envId,
+          })
+        : gt("Creating {environment}… T3 Code adds it once it is ready.", {
+            environment: state.envId,
+          })
       : state._tag === "connected"
-        ? gt("Added to T3 Code")
+        ? state.reused
+          ? gt("Connected to this repository's environment")
+          : gt("Added to T3 Code")
         : state._tag === "failed"
           ? state.message || gt("Could not create the environment")
           : null;

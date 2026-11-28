@@ -6032,6 +6032,7 @@
   "296341b1587fa8d9": "Use the repository's own environment config",
   "5c5b41d8dd942c12": "Hangar could not create the environment",
   "baaf07d893736ec8": "Create",
+  "7036001cf094506c": "此仓库已有环境，新线程将共用它。",
   "f30d892cecb95456": [
     "Step: ",
     {
@@ -8859,6 +8860,10 @@
   "7a6ba4f065e41b77": "Hangar 用户名",
   "c9113b41fb97f5d6": "Hangar 密码",
   "597306383ba8e7e7": "Remove {name} from this device?\nIts environments keep running in Hangar. Environments you added to T3 Code stop connecting until you add the server again.",
+  "0e7abf1559e2a39d": "云环境",
+  "37412a4908744dc0": "按项目时，仓库的新线程共用该仓库的环境。没有仓库的线程始终使用自己的环境。",
+  "94c511901622b107": "按线程",
+  "67170350750efe1d": "按项目",
   "69996506cf38a7a8": "Could not list environments",
   "35e18dd2f6cf7c44": "No environments yet",
   "0a52c68ba59a0a20": "Hangar 为 T3 Code 运行云环境。输入其 URL，然后登录或粘贴 Hangar 管理员提供的 API 令牌。",

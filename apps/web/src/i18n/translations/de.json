@@ -6027,6 +6027,7 @@
   "296341b1587fa8d9": "Use the repository's own environment config",
   "5c5b41d8dd942c12": "Hangar could not create the environment",
   "baaf07d893736ec8": "Create",
+  "7036001cf094506c": "Dieses Repository hat bereits eine Umgebung, daher teilt der neue Thread sie.",
   "f30d892cecb95456": [
     "Step: ",
     {
@@ -8844,6 +8845,10 @@
   "7a6ba4f065e41b77": "Hangar-Benutzername",
   "c9113b41fb97f5d6": "Hangar-Passwort",
   "597306383ba8e7e7": "Remove {name} from this device?\nIts environments keep running in Hangar. Environments you added to T3 Code stop connecting until you add the server again.",
+  "0e7abf1559e2a39d": "Cloud-Umgebungen",
+  "37412a4908744dc0": "Pro Projekt teilt ein neuer Thread für ein Repository die Umgebung dieses Repositorys. Threads ohne Repository erhalten immer eine eigene.",
+  "94c511901622b107": "Pro Thread",
+  "67170350750efe1d": "Pro Projekt",
   "69996506cf38a7a8": "Could not list environments",
   "35e18dd2f6cf7c44": "No environments yet",
   "0a52c68ba59a0a20": "Hangar betreibt Cloud-Umgebungen für T3 Code. Gib die URL ein und melde dich an oder füge ein API-Token von deinem Hangar-Betreiber ein.",

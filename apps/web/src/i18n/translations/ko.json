@@ -6006,6 +6006,7 @@
   "296341b1587fa8d9": "Use the repository's own environment config",
   "5c5b41d8dd942c12": "Hangar could not create the environment",
   "baaf07d893736ec8": "Create",
+  "7036001cf094506c": "이 저장소에는 이미 환경이 있으므로 새 스레드가 이를 공유합니다.",
   "f30d892cecb95456": [
     "Step: ",
     {
@@ -8802,6 +8803,10 @@
   "7a6ba4f065e41b77": "Hangar 사용자 이름",
   "c9113b41fb97f5d6": "Hangar 비밀번호",
   "597306383ba8e7e7": "Remove {name} from this device?\nIts environments keep running in Hangar. Environments you added to T3 Code stop connecting until you add the server again.",
+  "0e7abf1559e2a39d": "클라우드 환경",
+  "37412a4908744dc0": "프로젝트 단위에서는 저장소의 새 스레드가 해당 저장소의 환경을 공유합니다. 저장소가 없는 스레드는 항상 자체 환경을 사용합니다.",
+  "94c511901622b107": "스레드별",
+  "67170350750efe1d": "프로젝트별",
   "69996506cf38a7a8": "Could not list environments",
   "35e18dd2f6cf7c44": "No environments yet",
   "0a52c68ba59a0a20": "Hangar는 T3 Code용 클라우드 환경을 실행합니다. URL을 입력한 다음 로그인하거나 Hangar 운영자에게 받은 API 토큰을 붙여 넣으세요.",

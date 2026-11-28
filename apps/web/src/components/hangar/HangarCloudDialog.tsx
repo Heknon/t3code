@@ -63,7 +63,8 @@ export function HangarCloudDialog({
   const [useRepoConfig, setUseRepoConfig] = useState(true);
   const [step, setStep] = useState<Step>({ _tag: "form" });
   const [error, setError] = useState<string | null>(null);
-  const create = useAtomCommand(hangar.createEnvironment);
+  const provision = useAtomCommand(hangar.provisionEnvironment);
+  const [reused, setReused] = useState(false);
   const connectWhenReady = useAtomCommand(hangar.connectWhenReady);
 
   const close = (next: boolean) => {
@@ -79,7 +80,7 @@ export function HangarCloudDialog({
     setError(null);
     setStep({ _tag: "creating" });
     const repo = repoUrl.trim();
-    const result = await create({
+    const result = await provision({
       serverId,
       ...(template === NO_TEMPLATE ? {} : { template }),
       ...(repo === ""
@@ -90,7 +91,8 @@ export function HangarCloudDialog({
           }),
     });
     if (AsyncResult.isSuccess(result)) {
-      const envId = result.value.envId;
+      const envId = result.value.environment.envId;
+      setReused(result.value.reused);
       setStep({ _tag: "waiting", envId });
       const connected = await connectWhenReady({ serverId, envId });
       if (AsyncResult.isSuccess(connected)) {
@@ -178,6 +180,7 @@ export function HangarCloudDialog({
             <CloudProgress
               serverId={serverId}
               envId={step.envId}
+              reused={reused}
               startThread={startThread}
               onDone={() => close(false)}
               connectedEnvironmentId={step._tag === "connected" ? step.environmentId : null}
@@ -243,6 +246,7 @@ function TemplatePicker({
 function CloudProgress({
   serverId,
   envId,
+  reused,
   startThread,
   connectedEnvironmentId,
   failure,
@@ -250,6 +254,7 @@ function CloudProgress({
 }: {
   readonly serverId: string;
   readonly envId: string;
+  readonly reused: boolean;
   readonly startThread: boolean;
   readonly connectedEnvironmentId: EnvironmentId | null;
   readonly failure: string | null;
@@ -289,6 +294,11 @@ function CloudProgress({
           </Badge>
         ) : null}
       </div>
+      {reused ? (
+        <p className="text-muted-foreground text-sm">
+          <T>This repository already has an environment, so the new thread shares it.</T>
+        </p>
+      ) : null}
       {environment?.phase && !ready && failure === null ? (
         <p className="text-muted-foreground text-sm">
           <T>

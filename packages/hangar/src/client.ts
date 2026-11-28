@@ -192,15 +192,25 @@ export const listTemplates = Effect.fn("Hangar.listTemplates")(function* (
   return result.items;
 });
 
+/** `labels` narrows the list on the broker; brokers that ignore the filter are narrowed here too. */
 export const listEnvironments = Effect.fn("Hangar.listEnvironments")(function* (
   access: HangarServerAccess,
+  filter?: { readonly labels?: Readonly<Record<string, string>> },
 ) {
+  const labels = Object.entries(filter?.labels ?? {});
+  const request = HttpClientRequest.get(apiUrl(access, "/environments")).pipe(
+    HttpClientRequest.appendUrlParams(
+      labels.map(([key, value]) => ["label", `${key}=${value}`] as const),
+    ),
+  );
   const result = yield* execute(
     "listEnvironments",
-    authorized(access, HttpClientRequest.get(apiUrl(access, "/environments"))),
+    authorized(access, request),
     ListOf(HangarEnvironment),
   );
-  return result.items;
+  return result.items.filter((environment) =>
+    labels.every(([key, value]) => environment.labels?.[key] === value),
+  );
 });
 
 const environmentPath = (envId: string, suffix = "") =>
