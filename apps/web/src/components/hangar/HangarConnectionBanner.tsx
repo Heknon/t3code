@@ -22,7 +22,7 @@ const NO_GATEWAY: ConnectionGateway = { kind: "hangar", serverId: "", envId: "" 
 const NO_ENVIRONMENT = EnvironmentId.make("none");
 
 /** The Hangar environment behind a saved connection, when it goes through Hangar's gateway. */
-function hangarGatewayOf(
+export function hangarGatewayOf(
   environment: Pick<EnvironmentPresentation, "entry"> | null,
 ): ConnectionGateway | undefined {
   const profile =

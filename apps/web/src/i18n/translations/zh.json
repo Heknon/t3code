@@ -8777,6 +8777,8 @@
   "2d3dc930fd1cdd55": "来自 {source}：{summary}",
   "911bc3bcde1aba3b": "{count, plural, other {# 个向内的关联}}",
   "930f9e01fc4591b4": "关闭",
+  "276701cde9f22944": "唤醒中…",
+  "91d310a0840b8ba2": "重新启动中…",
   "0fecb34fd1ae531f": "{label}，在你的 T3 Connect 账户中，尚未添加到此应用。{status}",
   "4a84ad9b7f8e4909": "正在加载关联…",
   "9c88c8e716354091": "无法加载关联",

@@ -145,7 +145,12 @@ function pickPrimaryRemote(
 }
 
 function repositoryPathOf(canonicalKey: string, remoteUrl: string): string {
-  const canonicalPath = canonicalKey.split("/").slice(1).join("/");
+  // A key the parser could not reduce to `host/path` keeps its scheme, as in `git://host/repo`.
+  const canonicalPath = canonicalKey
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]*@)?/iu, "")
+    .split("/")
+    .slice(1)
+    .join("/");
   const displayPath = repositoryPathFromRemoteUrl(remoteUrl);
   if (displayPath === null) return canonicalPath;
   // A host that names repositories literally keeps the `.git` the display path drops.

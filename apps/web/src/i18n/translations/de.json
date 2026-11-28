@@ -8762,6 +8762,8 @@
   "2d3dc930fd1cdd55": "von {source}: {summary}",
   "911bc3bcde1aba3b": "{count, plural, one {# eingehende Verknüpfung} other {# eingehende Verknüpfungen}}",
   "930f9e01fc4591b4": "Aus",
+  "276701cde9f22944": "Wird geweckt…",
+  "91d310a0840b8ba2": "Wird neu gestartet…",
   "0fecb34fd1ae531f": "{label}, in deinem T3-Connect-Konto, dieser App nicht hinzugefügt. {status}",
   "4a84ad9b7f8e4909": "Verknüpfungen werden geladen…",
   "9c88c8e716354091": "Verknüpfungen konnten nicht geladen werden",

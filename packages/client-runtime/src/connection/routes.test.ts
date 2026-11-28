@@ -68,6 +68,20 @@ function learned(id: string, httpBaseUrl: string): ConnectionRoute {
 describe("connection routes", () => {
   it("classifies direct routes by address", () => {
     expect(connectionRouteKind(LAN)).toBe("lan");
+    // A Hangar gateway is the route, even when it answers on a loopback name.
+    const gateway = direct("hangar", "http://env-1--t3-server.localhost:8081/");
+    const profile = Option.getOrThrow(gateway.profile) as BearerConnectionProfile;
+    const viaHangar = {
+      target: gateway.target,
+      profile: Option.some(
+        new BearerConnectionProfile({
+          ...profile,
+          gateway: { kind: "hangar", serverId: "s1", envId: "env-1" },
+        }),
+      ),
+    };
+    expect(connectionRouteKind(viaHangar)).toBe("hangar");
+    expect(connectionRouteLabel(viaHangar)).toBe("Hangar");
     // Tailscale, Cloudflare WARP and Mesh, and other VPNs share 100.64.0.0/10.
     expect(connectionRouteKind(direct("ip", "http://100.101.102.103:3773/"))).toBe("vpn");
     expect(connectionRouteLabel(direct("mesh", "http://100.96.0.1:3773/"))).toBe("VPN");
