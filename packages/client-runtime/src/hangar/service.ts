@@ -29,7 +29,11 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { type MarkedText, translatableDetail } from "../errors/translatable.ts";
 import type { AddHangarServerInput } from "./signIn.ts";
-import { BearerConnectionCredential, type ConnectionGateway } from "../connection/catalog.ts";
+import {
+  BearerConnectionCredential,
+  type ConnectionCatalogEntry,
+  type ConnectionGateway,
+} from "../connection/catalog.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
 import { mapRemoteEnvironmentError } from "../connection/errors.ts";
 import { ConnectionGatewayAuthorization } from "../connection/gateway.ts";
@@ -1023,6 +1027,53 @@ export const layerReconnectWhenSettled = Layer.effectDiscard(
     );
   }),
 );
+
+/**
+ * A Hangar environment that was deleted (by its owner, its TTL or the provider losing it) is gone with
+ * its disk; recreating it makes a new one. Its saved environment goes too, rather than lingering as
+ * a card that can never connect. Only Hangar saying so counts: a 404 or a `deleted` state.
+ */
+export const layerForgetDeleted = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const hangar = yield* Hangar;
+    const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+    yield* SubscriptionRef.changes(hangar.statuses).pipe(
+      Stream.runForEach((statuses) =>
+        SubscriptionRef.get(registry.entries).pipe(
+          Effect.flatMap((entries) =>
+            Effect.forEach(
+              [...entries.values()].filter((entry) => {
+                const gateway = gatewayOf(entry);
+                return (
+                  gateway !== undefined &&
+                  statuses.get(hangarEnvironmentKey(gateway.serverId, gateway.envId))?._tag ===
+                    "deleted"
+                );
+              }),
+              (entry) =>
+                registry.remove(entry.target.environmentId).pipe(
+                  Effect.tapError((error) =>
+                    Effect.logWarning("Could not forget a deleted Hangar environment.", {
+                      environmentId: entry.target.environmentId,
+                      error: error._tag,
+                    }),
+                  ),
+                  Effect.ignore,
+                ),
+              { discard: true },
+            ),
+          ),
+        ),
+      ),
+      Effect.forkScoped,
+    );
+  }),
+);
+
+const gatewayOf = (entry: ConnectionCatalogEntry) => {
+  const profile = Option.getOrUndefined(entry.profile);
+  return profile?._tag === "BearerConnectionProfile" ? profile.gateway : undefined;
+};
 
 /** Follows the environment's events until it is ready; fails when it fails, stops or is deleted. */
 export const waitUntilReady = Effect.fn("Hangar.waitUntilReady")(function* (

@@ -56,9 +56,10 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   ),
 );
 
-const layerConnection = Layer.merge(
+const layerConnection = Layer.mergeAll(
   BackgroundActivityReporter.layer,
   Hangar.layerReconnectWhenSettled,
+  Hangar.layerForgetDeleted,
 ).pipe(Layer.provideMerge(layerProvidedClientConnection));
 
 /**

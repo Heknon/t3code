@@ -2,7 +2,9 @@ import { describe, expect, it } from "@effect/vitest";
 import { HangarRequestError } from "@t3tools/hangar/client";
 import { HangarGatewayTokens } from "@t3tools/hangar/gateway";
 import type { HangarEnvironment } from "@t3tools/hangar/protocol";
+import { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -12,7 +14,13 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-import { BearerConnectionCredential } from "../connection/catalog.ts";
+import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  type ConnectionCatalogEntry,
+} from "../connection/catalog.ts";
+import { BearerConnectionTarget } from "../connection/model.ts";
+import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as ConnectionCredentialStore from "../connection/credentialStore.ts";
 import * as HangarService from "./service.ts";
 
@@ -444,5 +452,67 @@ describe("Hangar sign-in form", () => {
     expect(
       HangarService.hangarAddServerErrorText(new HangarRequestError({ operation: "discover" })),
     ).toBe("No Hangar server answered at that address.");
+  });
+});
+
+describe("layerForgetDeleted", () => {
+  const saved = (id: string, envId?: string): ConnectionCatalogEntry => {
+    const environmentId = EnvironmentId.make(id);
+    return {
+      target: new BearerConnectionTarget({ environmentId, label: id, connectionId: id }),
+      profile: Option.some(
+        new BearerConnectionProfile({
+          connectionId: id,
+          environmentId,
+          label: id,
+          httpBaseUrl: "http://gw.test/",
+          wsBaseUrl: "ws://gw.test/",
+          ...(envId ? { gateway: { kind: "hangar" as const, serverId: "s1", envId } } : {}),
+        }),
+      ),
+      enabled: true,
+    };
+  };
+
+  it.effect("forgets a saved environment once Hangar says it was deleted, and nothing else", () => {
+    const broker = makeBroker(environment({}), []);
+    return Effect.gen(function* () {
+      const entries = yield* SubscriptionRef.make(
+        new Map([
+          [EnvironmentId.make("cloud"), saved("cloud", "env-1")],
+          [EnvironmentId.make("other-cloud"), saved("other-cloud", "env-2")],
+          [EnvironmentId.make("desk"), saved("desk")],
+        ]),
+      );
+      const removed: Array<string> = [];
+      const done = yield* Deferred.make<void>();
+      const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+        entries,
+        remove: (environmentId: EnvironmentId) =>
+          Effect.sync(() => removed.push(environmentId)).pipe(
+            Effect.andThen(Deferred.succeed(done, undefined)),
+          ),
+      } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const hangar = yield* HangarService.Hangar;
+      yield* Effect.gen(function* () {
+        yield* SubscriptionRef.set(hangar.statuses, new Map([[key, { _tag: "stopped" as const }]]));
+        yield* SubscriptionRef.set(
+          hangar.statuses,
+          new Map([
+            [key, { _tag: "deleted" as const }],
+            [HangarService.hangarEnvironmentKey("s1", "env-2"), { _tag: "stopped" as const }],
+          ]),
+        );
+        yield* Deferred.await(done);
+      }).pipe(
+        Effect.provide(
+          HangarService.layerForgetDeleted.pipe(
+            Layer.provide(Layer.succeed(HangarService.Hangar, hangar)),
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        ),
+      );
+      expect(removed).toEqual(["cloud"]);
+    }).pipe(Effect.provide(broker.layer));
   });
 });

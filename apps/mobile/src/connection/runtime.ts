@@ -64,9 +64,10 @@ const layerProvidedClientConnection = layerSnapshotLoader.pipe(
   ),
 );
 
-const layerConnection = Layer.merge(
+const layerConnection = Layer.mergeAll(
   BackgroundActivity.layerReporter,
   Hangar.layerReconnectWhenSettled,
+  Hangar.layerForgetDeleted,
 ).pipe(Layer.provideMerge(layerProvidedClientConnection));
 
 export const connectionAtomRuntime: Atom.AtomRuntime<
