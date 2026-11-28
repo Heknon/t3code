@@ -18,6 +18,7 @@ import { useEnvironmentShellStatus } from "../../state/shell";
 import { isThreadRouteSnapshotAuthoritative } from "../../threadRoutes";
 import { type CloudRunOn, type EnvironmentOption } from "../BranchToolbar.logic";
 import { Button } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const NO_DRAFT = "";
 const NO_ENVIRONMENT_EVENTS = Atom.make<Atom.Type<ReturnType<typeof hangar.environmentAtom>>>(
@@ -106,10 +107,26 @@ export function useCloudDraftRouting(input: CloudDraftRoutingInput) {
       : undefined;
   const status =
     pick === null ? null : pick._tag === "failed" ? (
-      <span className="flex min-w-0 items-center gap-1" data-composer-context-control>
-        <span className="min-w-0 truncate text-destructive-foreground">
-          {gt("Cloud environment did not start: {reason}", { reason: sentence ?? "" })}
-        </span>
+      // Only the space left over: the Run on group beside it keeps its width.
+      <span
+        className="flex min-w-0 flex-1 basis-0 items-center gap-1 px-1"
+        data-composer-context-control
+      >
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <span
+                tabIndex={0}
+                className="min-w-0 truncate rounded-sm text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              />
+            }
+          >
+            {gt("Cloud environment did not start: {reason}", { reason: sentence ?? "" })}
+          </TooltipTrigger>
+          <TooltipPopup side="top" className="max-w-md">
+            {gt("Cloud environment did not start: {reason}", { reason: sentence ?? "" })}
+          </TooltipPopup>
+        </Tooltip>
         <Button
           size="xs"
           variant="ghost"
@@ -122,7 +139,10 @@ export function useCloudDraftRouting(input: CloudDraftRoutingInput) {
         </Button>
       </span>
     ) : (
-      <span className="min-w-0 truncate px-1 text-muted-foreground" data-composer-context-control>
+      <span
+        className="min-w-0 flex-1 basis-0 truncate px-1 text-muted-foreground"
+        data-composer-context-control
+      >
         {sentence}
       </span>
     );

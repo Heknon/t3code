@@ -20,6 +20,7 @@ import {
 } from "../connection/presentation.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { hasRelayRoute } from "../connection/routes.ts";
+import { connectionCatalogGateway } from "../connection/catalog.ts";
 
 function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boolean {
   if (left.size !== right.size) {
@@ -67,6 +68,13 @@ export interface EnvironmentPresentationWithProviders extends Omit<
   "serverConfig"
 > {
   readonly serverConfig: ServerConfig | null;
+}
+
+export interface EnvironmentIdentity {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  /** Set for a Hangar instance: label it by its template, not by its saved label. */
+  readonly cloud?: { readonly template: string | undefined };
 }
 
 export function createEnvironmentPresentationAtoms<E>(input: {
@@ -249,19 +257,26 @@ export function createEnvironmentSummaryAtoms(input: {
       : next;
   });
   const identitiesAtom = Atom.make((get) => {
-    const next = [...get(input.catalogValueAtom).entries].map(([environmentId, entry]) => ({
-      environmentId,
-      label: entry.target.label,
-    }));
-    const previous = Option.getOrNull(
-      get.self<ReadonlyArray<{ readonly environmentId: EnvironmentId; readonly label: string }>>(),
+    const next: ReadonlyArray<EnvironmentIdentity> = [...get(input.catalogValueAtom).entries].map(
+      ([environmentId, entry]) => {
+        const gateway = connectionCatalogGateway(entry);
+        return {
+          environmentId,
+          label: entry.target.label,
+          // A cloud thread's instance is named by its template, which the caller formats.
+          ...(gateway === undefined ? {} : { cloud: { template: gateway.template } }),
+        };
+      },
     );
+    const previous = Option.getOrNull(get.self<ReadonlyArray<EnvironmentIdentity>>());
     return previous !== null &&
       previous.length === next.length &&
       next.every(
         (value, index) =>
           value.environmentId === previous[index]?.environmentId &&
-          value.label === previous[index]?.label,
+          value.label === previous[index]?.label &&
+          value.cloud?.template === previous[index]?.cloud?.template &&
+          (value.cloud === undefined) === (previous[index]?.cloud === undefined),
       )
       ? previous
       : next;
