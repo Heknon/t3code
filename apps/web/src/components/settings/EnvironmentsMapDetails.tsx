@@ -37,6 +37,7 @@ import {
   linkTroubleRank,
 } from "./environmentsMap.logic";
 import { peerLinkStatusText, useForgetPeerLink } from "./LinkedEnvironmentsSettings";
+import { HangarMapZones } from "../hangar/HangarMapZones";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
 
 type GT = ReturnType<typeof useGT>;
@@ -769,6 +770,7 @@ function NodeDetails({
           onSelect={onSelect}
         />
         {linkedFrom}
+        <HangarMapZones environmentId={node.environmentId} />
       </div>
     </>
   );

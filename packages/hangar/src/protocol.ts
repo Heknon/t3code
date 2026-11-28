@@ -271,10 +271,6 @@ export type HangarZoneState =
   | "denied"
   | "failed";
 
-/** A zone that holds capacity or waits for an approver; released, denied and failed ones are history. */
-export const isHangarZoneLive = (zone: HangarZone): boolean =>
-  zone.state !== "released" && zone.state !== "denied" && zone.state !== "failed";
-
 export const HangarZoneApp = Schema.Struct({
   name: Schema.String,
   state: Schema.String,

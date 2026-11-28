@@ -1,6 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
 import type {
-  HangarEnvironment,
   HangarProblem,
   HangarZone,
   HangarZoneApp,
@@ -372,8 +371,8 @@ export function createHangarAtoms<R, E>(
   );
 
   /**
-   * The zones of the Hangar environment behind a saved connection, with its Hangar key; undefined
-   * when the connection does not go through Hangar, or before the first answer.
+   * The zones of the Hangar environment behind a saved connection, with its server and environment:
+   * null when the connection does not go through Hangar, undefined before the first answer.
    */
   const connectionZonesAtom = Atom.family((environmentId: string) =>
     Atom.make((get) => {
@@ -381,11 +380,17 @@ export function createHangarAtoms<R, E>(
         get(connectionGatewayKeyAtom(environmentId)),
         () => "",
       );
-      if (gatewayKey === "") return undefined;
+      if (gatewayKey === "") return null;
       const [serverId = "", envId = ""] = gatewayKey.split("\u0000");
       const zones = get(zonesValueAtom(gatewayKey));
       return zones === undefined ? undefined : { serverId, envId, zones };
     }),
+  );
+
+  const connectionIsHangarAtom = Atom.family((environmentId: string) =>
+    Atom.make(
+      (get) => AsyncResult.getOrElse(get(connectionGatewayKeyAtom(environmentId)), () => "") !== "",
+    ),
   );
 
   /** A zone's apps, refreshed every few seconds while shown. */
@@ -513,6 +518,8 @@ export function createHangarAtoms<R, E>(
     zonesAtom: (serverId: string, envId: string) => zonesValueAtom(environmentKey(serverId, envId)),
     /** The zones of the Hangar environment behind a T3 environment, for its threads. */
     connectionZonesAtom: (environmentId: EnvironmentId) => connectionZonesAtom(environmentId),
+    /** Whether a saved connection goes through Hangar; reads no stream. */
+    connectionIsHangarAtom: (environmentId: EnvironmentId) => connectionIsHangarAtom(environmentId),
     zoneAppsAtom: (
       input: ZoneTarget,
     ): Atom.Atom<AsyncResult.AsyncResult<ReadonlyArray<HangarZoneApp>, unknown>> =>

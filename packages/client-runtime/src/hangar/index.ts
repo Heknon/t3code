@@ -10,6 +10,13 @@ export {
   type HangarCloudPick,
   type HangarCloudTemplateGroup,
 } from "./cloudPick.ts";
+export {
+  hangarZoneHoldsApps,
+  hangarZoneSizeParts,
+  hangarZoneTone,
+  isHangarZoneLive,
+  sortHangarZones,
+} from "./zones.ts";
 // Re-exported so clients without their own `@t3tools/hangar` dependency (mobile) share them.
 export { HangarGatewayTokens } from "@t3tools/hangar/gateway";
 export type {
@@ -17,4 +24,8 @@ export type {
   HangarEnvironmentState,
   HangarProblem,
   HangarTemplate,
+  HangarZone,
+  HangarZoneApp,
+  HangarZoneApproval,
+  HangarZoneApprovals,
 } from "@t3tools/hangar/protocol";

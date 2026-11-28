@@ -23,6 +23,7 @@ import { T, useGT } from "gt-react";
 import { useState, type ComponentProps } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { ThreadCloudInstanceRow } from "../hangar/ThreadCloudInstanceRow";
+import { ThreadCloudZonesRows } from "../hangar/ThreadCloudZonesRows";
 import { OpenInPicker } from "./OpenInPicker";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
@@ -231,6 +232,12 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                     ) : null}
                     {show.environment ? (
                       <ThreadCloudInstanceRow environmentId={props.environmentId} />
+                    ) : null}
+                    {show.environment ? (
+                      <ThreadCloudZonesRows
+                        environmentId={props.environmentId}
+                        threadId={props.threadId}
+                      />
                     ) : null}
 
                     {show.openIn ? (

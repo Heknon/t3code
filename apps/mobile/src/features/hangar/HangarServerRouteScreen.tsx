@@ -19,6 +19,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { leaveSettingsPage } from "../settings/settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
+import { HangarApprovalsSection } from "./HangarZoneSections";
 
 type HangarServerRouteParams = { readonly serverId: string };
 
@@ -87,6 +88,7 @@ export function HangarServerRouteScreen({ route }: StaticScreenProps<HangarServe
               onPress={() => void setEnvironmentScope({ serverId, scope: "project" })}
             />
           </ListSection>
+          {server ? <HangarApprovalsSection serverId={serverId} userId={server.userId} /> : null}
           <ListSection>
             {server ? (
               <ListActionRow

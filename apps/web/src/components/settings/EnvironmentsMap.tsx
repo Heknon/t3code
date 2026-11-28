@@ -74,6 +74,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { connectionPhaseDotClassName } from "../ConnectionStatusDot";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import { HangarZoneCountSuffix } from "../hangar/HangarMapZones";
 import { Button } from "../ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -2185,6 +2186,7 @@ const FleetScene = memo(function FleetScene({
                 </span>
                 <span className="block truncate text-2xs leading-4 text-muted-foreground">
                   {status}
+                  <HangarZoneCountSuffix environmentId={node.environmentId} />
                 </span>
               </span>
             </button>
