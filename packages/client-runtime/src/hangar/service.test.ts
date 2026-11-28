@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { HangarRequestError } from "@t3tools/hangar/client";
 import { HangarGatewayTokens } from "@t3tools/hangar/gateway";
-import type { HangarEnvironment } from "@t3tools/hangar/protocol";
+import type { HangarEnvironment, HangarZone } from "@t3tools/hangar/protocol";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -82,6 +82,7 @@ const makeBroker = (
   initial: HangarEnvironment,
   events: ReadonlyArray<HangarEnvironment>,
   endpointUrl = "wss://env-1--t3-server.gw.test",
+  zoneEvents: ReadonlyArray<ReadonlyArray<HangarZone>> = [],
 ) => {
   const calls: Array<string> = [];
   let current = initial;
@@ -122,9 +123,15 @@ const makeBroker = (
         return HttpClientResponse.fromWeb(
           request,
           new Response(
-            stream.map((entry) => `event: status\ndata: ${JSON.stringify(entry)}\n\n`).join(""),
+            stream.map((entry) => `event: status\ndata: ${JSON.stringify(entry)}\n\n`).join("") +
+              zoneEvents
+                .map((items) => `event: zones\ndata: ${JSON.stringify({ items })}\n\n`)
+                .join(""),
           ),
         );
+      }
+      if (request.method === "DELETE" && path.includes("/zones/")) {
+        return json(request, { ...zone({}), state: "released" });
       }
       return json(request, current);
     }),
@@ -157,6 +164,40 @@ const makeBroker = (
   );
   return { calls, layer };
 };
+
+const zone = (fields: Partial<HangarZone>): HangarZone => ({
+  zoneId: "z-1",
+  envId: "env-1",
+  kind: "android-device",
+  size: { units: { devices: 2 } },
+  provider: "lab",
+  state: "ready",
+  reason: "UI tests on two phones",
+  createdAt: "2026-11-27T00:00:00.000Z",
+  pending: [],
+  ...fields,
+});
+
+describe("Hangar zones", () => {
+  it.effect("follows an environment's zones into the map, and an action updates it at once", () => {
+    const broker = makeBroker(environment({}), [environment({})], undefined, [
+      [zone({ state: "pending" })],
+      [zone({})],
+    ]);
+    return Effect.gen(function* () {
+      const hangar = yield* HangarService.Hangar;
+      const seen = yield* hangar.followZones("s1", "env-1").pipe(Stream.take(2), Stream.runCollect);
+      expect(Array.from(seen).map((list) => list.map((entry) => entry.state))).toEqual([
+        ["pending"],
+        ["ready"],
+      ]);
+      expect((yield* SubscriptionRef.get(hangar.zones)).get(key)?.[0]?.state).toBe("ready");
+      yield* hangar.releaseZone("s1", "env-1", "z-1");
+      expect((yield* SubscriptionRef.get(hangar.zones)).get(key)?.[0]?.state).toBe("released");
+      expect(broker.calls).toContain("DELETE /v1/environments/env-1/zones/z-1");
+    }).pipe(Effect.provide(broker.layer));
+  });
+});
 
 const starts = (calls: ReadonlyArray<string>) => calls.filter((call) => call.endsWith(":start"));
 

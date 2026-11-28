@@ -4,20 +4,24 @@ import { feedServerSentEvents } from "./client.ts";
 import { HangarGatewayRejectedError, HangarGatewayTokens } from "./gateway.ts";
 
 describe("feedServerSentEvents", () => {
-  it("emits each status event's data across chunk boundaries and ignores other events", () => {
+  it("emits each event with its name across chunk boundaries", () => {
     const chunks = [
       'event: status\ndata: {"a":1}\n',
       "\nevent: ping\ndata: x\n\nevent: sta",
       'tus\r\ndata: {"a":\ndata: 2}\n\n',
     ];
     let state = { buffer: "", event: "", data: [] as ReadonlyArray<string> };
-    const out: Array<string> = [];
+    const out: Array<{ event: string; data: string }> = [];
     for (const chunk of chunks) {
       const [next, events] = feedServerSentEvents(state, chunk);
       state = next;
       out.push(...events);
     }
-    expect(out).toEqual(['{"a":1}', '{"a":\n2}']);
+    expect(out).toEqual([
+      { event: "status", data: '{"a":1}' },
+      { event: "ping", data: "x" },
+      { event: "status", data: '{"a":\n2}' },
+    ]);
   });
 });
 

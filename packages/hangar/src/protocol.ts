@@ -119,6 +119,8 @@ export const HangarEnvironment = Schema.Struct({
   runtimes: Schema.optionalKey(Schema.Array(HangarRuntimeRequest)),
   provider: Schema.String,
   template: Schema.optionalKey(Schema.String),
+  /** In lists: how many zones it holds and how many requests wait for an approver. */
+  zones: Schema.optionalKey(Schema.Struct({ live: Schema.Number, pending: Schema.Number })),
   /** The resolved spec; T3 Code reads only its lifecycle. Durations look like `30m`, `2h`, `7d`. */
   spec: Schema.optionalKey(
     Schema.Struct({
@@ -176,6 +178,117 @@ export const HangarErrorResponse = Schema.Struct({
     retryable: Schema.optionalKey(Schema.Boolean),
   }),
 });
+
+/**
+ * A size: CPU and memory for namespaces and compose networks, named units (`devices`, `vms`) for
+ * what a zone plugin builds.
+ */
+export const HangarZoneSize = Schema.Struct({
+  cpus: Schema.optionalKey(Schema.Number),
+  memory: Schema.optionalKey(Schema.String),
+  pods: Schema.optionalKey(Schema.Number),
+  units: Schema.optionalKey(Schema.Record(Schema.String, Schema.Number)),
+});
+export type HangarZoneSize = typeof HangarZoneSize.Type;
+
+/** A request past what policy grants on its own, waiting for (or decided by) an approver. */
+export const HangarZoneApproval = Schema.Struct({
+  id: Schema.String,
+  zoneId: Schema.String,
+  envId: Schema.String,
+  owner: Schema.String,
+  /** `create`, `resize` or `extend`; decodes as any string so newer types still read. */
+  type: Schema.String,
+  size: Schema.optionalKey(HangarZoneSize),
+  until: Schema.optionalKey(Schema.String),
+  reason: Schema.String,
+  /** What it is past, one clause per `; `, written by Hangar for people. */
+  exceeds: Schema.String,
+  rule: Schema.String,
+  state: Schema.String,
+  createdAt: Schema.String,
+  decideBy: Schema.String,
+  decidedBy: Schema.optionalKey(Schema.String),
+  note: Schema.optionalKey(Schema.String),
+  repo: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.String),
+  kindDescription: Schema.optionalKey(Schema.String),
+  options: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+export type HangarZoneApproval = typeof HangarZoneApproval.Type;
+
+export const HangarZoneApprovals = Schema.Struct({
+  items: Schema.Array(HangarZoneApproval),
+  /** Whether this user decides zone requests at all. */
+  approver: Schema.Boolean,
+});
+export type HangarZoneApprovals = typeof HangarZoneApprovals.Type;
+
+/**
+ * Capacity an environment's agent asked for beyond the environment: a Kubernetes namespace, a
+ * compose network, VMs or devices from a zone plugin. `state` decodes as any string so newer states
+ * still read; the ones T3 Code knows are in `HangarZoneState`.
+ */
+export const HangarZone = Schema.Struct({
+  zoneId: Schema.String,
+  envId: Schema.String,
+  kind: Schema.String,
+  size: HangarZoneSize,
+  options: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  /** The zone provider that built it, when it is not the environment's own. */
+  provider: Schema.optionalKey(Schema.String),
+  kindInfo: Schema.optionalKey(
+    Schema.Struct({
+      description: Schema.optionalKey(Schema.String),
+      /** Whether it holds apps deployed through Hangar. */
+      apps: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+  state: Schema.String,
+  /** The namespace, network or lease name. */
+  handle: Schema.optionalKey(Schema.String),
+  reason: Schema.String,
+  createdAt: Schema.String,
+  /** The lifetime checkpoint. */
+  expiresAt: Schema.optionalKey(Schema.String),
+  /** Kept past the environment going idle until then. */
+  keepUntil: Schema.optionalKey(Schema.String),
+  checkpoint: Schema.optionalKey(
+    Schema.Struct({ respondBy: Schema.String, waitingFor: Schema.String }),
+  ),
+  pending: Schema.Array(HangarZoneApproval),
+  message: Schema.optionalKey(Schema.String),
+});
+export type HangarZone = typeof HangarZone.Type;
+
+export type HangarZoneState =
+  | "pending"
+  | "provisioning"
+  | "ready"
+  | "checkpoint"
+  | "releasing"
+  | "released"
+  | "denied"
+  | "failed";
+
+/** A zone that holds capacity or waits for an approver; released, denied and failed ones are history. */
+export const isHangarZoneLive = (zone: HangarZone): boolean =>
+  zone.state !== "released" && zone.state !== "denied" && zone.state !== "failed";
+
+export const HangarZoneApp = Schema.Struct({
+  name: Schema.String,
+  state: Schema.String,
+  objects: Schema.Array(
+    Schema.Struct({
+      kind: Schema.String,
+      name: Schema.String,
+      ready: Schema.optionalKey(Schema.Boolean),
+      status: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  message: Schema.optionalKey(Schema.String),
+});
+export type HangarZoneApp = typeof HangarZoneApp.Type;
 
 /** States an environment leaves on its own; a client following events waits through them. */
 export const isHangarTransitionalState = (state: HangarEnvironmentState): boolean =>
